@@ -1,0 +1,123 @@
+version: '3.8'
+
+services:
+  # SMS-Based AI Chat Service Backend
+  sms-ai-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "1738:1738"
+    environment:
+      - MONGODB_URL=mongodb://admin:password123@mongodb:27017/sms_ai_service?authSource=admin
+      - REDIS_URL=redis://redis:6379/0
+      - RABBITMQ_URL=amqp://admin:password123@rabbitmq:5672/sms_ai_service
+      - CHROMA_HOST=chroma
+      - CHROMA_PORT=8000
+    depends_on:
+      - mongodb
+      - redis
+      - rabbitmq
+      - chroma
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./credentials:/app/credentials
+    restart: unless-stopped
+    networks:
+      - sms-ai-network
+
+  # MongoDB Database
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=password123
+      - MONGO_INITDB_DATABASE=sms_ai_service
+    volumes:
+      - mongodb_data:/data/db
+      - ./scripts/mongo-init:/docker-entrypoint-initdb.d
+    restart: unless-stopped
+    networks:
+      - sms-ai-network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    networks:
+      - sms-ai-network
+
+  # ChromaDB Vector Database
+  chroma:
+    image: chromadb/chroma:latest
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    restart: unless-stopped
+    networks:
+      - sms-ai-network
+
+  # RabbitMQ Message Queue with Delayed Message Exchange Plugin
+  rabbitmq:
+    build:
+      context: .
+      dockerfile: Dockerfile.rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=admin
+      - RABBITMQ_DEFAULT_PASS=password123
+      - RABBITMQ_DEFAULT_VHOST=sms_ai_service
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - rabbitmq_logs:/var/log/rabbitmq
+      - ./rabbitmq-init:/docker-entrypoint-initdb.d
+    restart: unless-stopped
+    networks:
+      - sms-ai-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # RabbitMQ Initialization Service
+  rabbitmq-init:
+    build:
+      context: .
+      dockerfile: Dockerfile.rabbitmq
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./rabbitmq-init:/scripts
+    command: ["/bin/bash", "/scripts/setup.sh"]
+    networks:
+      - sms-ai-network
+    restart: "no"
+
+volumes:
+  mongodb_data:
+    driver: local
+  redis_data:
+    driver: local
+  chroma_data:
+    driver: local
+  rabbitmq_data:
+    driver: local
+  rabbitmq_logs:
+    driver: local
+
+networks:
+  sms-ai-network:
+    driver: bridge 

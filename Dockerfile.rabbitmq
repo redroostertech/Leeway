@@ -1,8 +1,24 @@
 FROM rabbitmq:3.12-management-alpine
 
+# Install required packages
+RUN apk add --no-cache curl bash
+
 # Download and install the delayed message exchange plugin
 RUN wget -O /opt/rabbitmq/plugins/rabbitmq_delayed_message_exchange-3.12.0.ez \
     https://github.com/rabbitmq/rabbitmq-delayed-message-exchange/releases/download/v3.12.0/rabbitmq_delayed_message_exchange-3.12.0.ez
 
 # Enable the plugin
-RUN rabbitmq-plugins enable rabbitmq_delayed_message_exchange 
+RUN rabbitmq-plugins enable rabbitmq_delayed_message_exchange
+
+# Install rabbitmqadmin
+RUN curl -o /usr/local/bin/rabbitmqadmin https://raw.githubusercontent.com/rabbitmq/rabbitmq-management/v3.12.0/bin/rabbitmqadmin && \
+    chmod +x /usr/local/bin/rabbitmqadmin
+
+# Copy initialization scripts
+COPY rabbitmq-init/ /rabbitmq-init/
+
+# Make scripts executable
+RUN chmod +x /rabbitmq-init/*.sh
+
+# Set default command
+CMD ["rabbitmq-server"] 

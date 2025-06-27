@@ -278,7 +278,7 @@ install_system_deps() {
     case $OS in
         "ubuntu"|"debian")
             sudo apt-get update
-            sudo apt-get install -y curl git build-essential netcat-traditional
+            sudo apt-get install -y curl git build-essential netcat
             ;;
         "centos"|"rhel"|"fedora")
             if command_exists dnf; then
@@ -341,8 +341,70 @@ create_env_file() {
         return 0
     fi
     
-    log_success ".env file created"
-    log_warning "Please edit .env file with your API keys and configuration"
+    if [ -f ".env.example" ]; then
+        cp .env.example .env
+        log_success ".env file created from template"
+        log_warning "Please edit .env file with your API keys and configuration"
+    else
+        # Create a basic .env file with required variables
+        cat > .env << 'EOF'
+# SMS-Based AI Chat Service Environment Configuration
+
+# Database Configuration
+MONGODB_URL=mongodb://admin:password123@localhost:27017/sms_ai_service?authSource=admin
+REDIS_URL=redis://localhost:6379/0
+RABBITMQ_URL=amqp://admin:password123@localhost:5672/sms_ai_service
+
+# SMS Gateway Configuration
+AFRICAS_TALKING_API_KEY=your_at_api_key_here
+AFRICAS_TALKING_USERNAME=your_at_username_here
+TWILIO_ACCOUNT_SID=your_twilio_sid_here
+TWILIO_AUTH_TOKEN=your_twilio_token_here
+SMS_PROVIDER_PRIMARY=africas_talking
+SMS_PROVIDER_FALLBACK=twilio
+
+# AI Provider Configuration
+GEMINI_API_KEY=your_gemini_key_here
+CLAUDE_API_KEY=your_claude_key_here
+OPENAI_API_KEY=your_openai_key_here
+CHROMA_HOST=localhost
+CHROMA_PORT=8001
+
+# Cost Optimization
+AI_ROUTING_ENABLED=true
+MAX_COST_PER_QUERY=0.0035
+COST_TRACKING_ENABLED=true
+
+# Language & RAG Configuration
+RAG_ENABLED=true
+EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+CHUNK_SIZE=256
+RETRIEVAL_K=3
+SIMILARITY_THRESHOLD=0.75
+SUPPORTED_LANGUAGES=sw,en,yo,ha,lg
+FASTTEXT_MODEL_PATH=data/languages/lid.176.bin
+
+# Memory System for SMS
+MEMORY_ENABLED=true
+REFLECTION_ENABLED=true
+LEARNING_ENABLED=true
+WORKING_MEMORY_TTL=1800
+EPISODIC_MEMORY_RETENTION_DAYS=180
+
+# Payment Integration
+MPESA_CONSUMER_KEY=your_mpesa_consumer_key_here
+MPESA_CONSUMER_SECRET=your_mpesa_consumer_secret_here
+MPESA_SHORTCODE=your_shortcode_here
+
+# Application Configuration
+DEBUG=true
+LOG_LEVEL=INFO
+HOST=0.0.0.0
+PORT=1738
+EOF
+        log_success ".env file created with default configuration"
+        log_warning "Please edit .env file with your actual API keys and configuration"
+    fi
 }
 
 # Create necessary directories
@@ -393,6 +455,29 @@ start_services() {
             chromadb/chroma:latest
     fi
     
+    if docker ps | grep -q sms-ai-rabbitmq; then
+        log_info "RabbitMQ already running"
+    else
+        log_info "Starting RabbitMQ with delayed message exchange plugin..."
+        
+        # Build custom RabbitMQ image if it doesn't exist
+        if ! docker images | grep -q sms-ai-rabbitmq; then
+            log_info "Building custom RabbitMQ image..."
+            docker build -f Dockerfile.rabbitmq -t sms-ai-rabbitmq .
+        fi
+        
+        docker run -d \
+            --name sms-ai-rabbitmq \
+            -p 5672:5672 \
+            -p 15672:15672 \
+            -e RABBITMQ_DEFAULT_USER=admin \
+            -e RABBITMQ_DEFAULT_PASS=password123 \
+            -e RABBITMQ_DEFAULT_VHOST=sms_ai_service \
+            -v sms_ai_rabbitmq_data:/var/lib/rabbitmq \
+            -v sms_ai_rabbitmq_logs:/var/log/rabbitmq \
+            sms-ai-rabbitmq
+    fi
+    
     log_success "Database services started"
     
     # Wait for services to be ready
@@ -417,6 +502,13 @@ start_services() {
     else
         log_warning "ChromaDB not accessible yet"
     fi
+    
+    if nc -z localhost 5672 2>/dev/null; then
+        log_success "RabbitMQ is accessible"
+        log_info "RabbitMQ Management: http://localhost:15672 (admin/password123)"
+    else
+        log_warning "RabbitMQ not accessible yet"
+    fi
 }
 
 # Test installation
@@ -427,7 +519,7 @@ test_installation() {
     source venv/bin/activate
     
     # Test key imports
-    python3 -c "import fastapi, uvicorn, motor, redis, anthropic, google.generativeai, openai" 2>/dev/null
+    python3 -c "import fastapi, uvicorn, motor, redis, anthropic, google.generativeai, openai, twilio" 2>/dev/null
     if [ $? -eq 0 ]; then
         log_success "All Python modules imported successfully"
     else

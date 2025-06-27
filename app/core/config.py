@@ -6,23 +6,21 @@ Handles environment variables, validation, and settings hierarchy.
 import os
 from typing import List, Dict, Any, Optional
 from functools import lru_cache
-from pydantic import BaseSettings, Field, validator
-from pydantic_settings import BaseSettings as PydanticSettings
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings
 
 
-class DatabaseSettings(PydanticSettings):
+class DatabaseSettings(BaseSettings):
     """Database configuration settings."""
     
     mongodb_url: str = Field(..., env="MONGODB_URL")
     redis_url: str = Field(..., env="REDIS_URL")
     rabbitmq_url: str = Field(..., env="RABBITMQ_URL")
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
-class SMSGatewaySettings(PydanticSettings):
+class SMSGatewaySettings(BaseSettings):
     """SMS gateway configuration settings."""
     
     # Africa's Talking
@@ -43,12 +41,10 @@ class SMSGatewaySettings(PydanticSettings):
     sms_webhook_secret: str = Field("default-webhook-secret", env="SMS_WEBHOOK_SECRET")
     sms_delivery_reports: bool = Field(True, env="SMS_DELIVERY_REPORTS")
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
-class AIProviderSettings(PydanticSettings):
+class AIProviderSettings(BaseSettings):
     """AI provider configuration settings."""
     
     # API Keys
@@ -70,20 +66,19 @@ class AIProviderSettings(PydanticSettings):
     claude_haiku_cost: float = Field(0.00060, env="CLAUDE_HAIKU_COST")
     gpt4o_mini_cost: float = Field(0.00078, env="GPT4O_MINI_COST")
     
-    @validator("gemini_api_key", "claude_api_key", "openai_api_key")
-    def validate_api_keys(cls, v, field):
+    @field_validator("gemini_api_key", "claude_api_key", "openai_api_key")
+    @classmethod
+    def validate_api_keys(cls, v):
         if v is None:
             return v
         if len(v.strip()) < 10:
-            raise ValueError(f"{field.name} must be at least 10 characters long")
+            raise ValueError("API key must be at least 10 characters long")
         return v.strip()
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
-class LanguageSettings(PydanticSettings):
+class LanguageSettings(BaseSettings):
     """Language and RAG configuration settings."""
     
     # RAG Configuration
@@ -97,8 +92,8 @@ class LanguageSettings(PydanticSettings):
     similarity_threshold: float = Field(0.75, env="SIMILARITY_THRESHOLD")
     
     # Language support
-    supported_languages: List[str] = Field(
-        ["sw", "en", "yo", "ha", "lg"],
+    supported_languages: str = Field(
+        "sw,en,yo,ha,lg",
         env="SUPPORTED_LANGUAGES"
     )
     fasttext_model_path: str = Field(
@@ -106,18 +101,14 @@ class LanguageSettings(PydanticSettings):
         env="FASTTEXT_MODEL_PATH"
     )
     
-    @validator("supported_languages", pre=True)
-    def parse_languages(cls, v):
-        if isinstance(v, str):
-            return [lang.strip() for lang in v.split(",")]
-        return v
+    def get_supported_languages_list(self) -> List[str]:
+        """Convert comma-separated string to list."""
+        return [lang.strip() for lang in self.supported_languages.split(",") if lang.strip()]
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
-class MemorySettings(PydanticSettings):
+class MemorySettings(BaseSettings):
     """Memory system configuration settings."""
     
     memory_enabled: bool = Field(True, env="MEMORY_ENABLED")
@@ -126,12 +117,10 @@ class MemorySettings(PydanticSettings):
     working_memory_ttl: int = Field(1800, env="WORKING_MEMORY_TTL")  # 30 minutes
     episodic_memory_retention_days: int = Field(180, env="EPISODIC_MEMORY_RETENTION_DAYS")
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
-class PaymentSettings(PydanticSettings):
+class PaymentSettings(BaseSettings):
     """Payment integration configuration settings."""
     
     # M-Pesa
@@ -141,12 +130,10 @@ class PaymentSettings(PydanticSettings):
     mpesa_passkey: Optional[str] = Field(None, env="MPESA_PASSKEY")
     mpesa_environment: str = Field("sandbox", env="MPESA_ENVIRONMENT")
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
-class ApplicationSettings(PydanticSettings):
+class ApplicationSettings(BaseSettings):
     """Main application configuration settings."""
     
     # Application
@@ -171,7 +158,7 @@ class ApplicationSettings(PydanticSettings):
     mock_ai_providers: bool = Field(False, env="MOCK_AI_PROVIDERS")
     mock_payment_providers: bool = Field(False, env="MOCK_PAYMENT_PROVIDERS")
     
-    @validator("cors_origins", pre=True)
+    @field_validator("cors_origins", mode="before")
     def parse_cors_origins(cls, v):
         if isinstance(v, str):
             # Handle JSON-like string format
@@ -181,9 +168,7 @@ class ApplicationSettings(PydanticSettings):
             return [origin.strip() for origin in v.split(",")]
         return v
     
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
 class Settings:

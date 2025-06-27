@@ -143,6 +143,64 @@ check_ngrok() {
     fi
 }
 
+# Function to check ngrok status
+check_ngrok_status() {
+    if [ -f ".ngrok_status" ]; then
+        local status=$(cat .ngrok_status 2>/dev/null)
+        case "$status" in
+            "starting")
+                echo "🔄 ngrok is starting..."
+                return 0
+                ;;
+            "ready")
+                if [ -f ".ngrok_url" ]; then
+                    local url=$(cat .ngrok_url 2>/dev/null)
+                    echo "✅ ngrok is ready: $url"
+                    return 0
+                else
+                    echo "⚠️  ngrok status is ready but URL file missing"
+                    return 1
+                fi
+                ;;
+            "failed")
+                echo "❌ ngrok failed to start"
+                return 1
+                ;;
+            "stopped")
+                echo "🛑 ngrok is stopped"
+                return 1
+                ;;
+            *)
+                echo "❓ ngrok status unknown: $status"
+                return 1
+                ;;
+        esac
+    else
+        echo "❓ ngrok status file not found"
+        return 1
+    fi
+}
+
+# Function to show webhook URLs
+show_webhook_urls() {
+    if [ -f ".webhook_url_at" ] && [ -f ".webhook_url_twilio" ]; then
+        local at_url=$(cat .webhook_url_at 2>/dev/null)
+        local twilio_url=$(cat .webhook_url_twilio 2>/dev/null)
+        echo "📞 SMS Webhook URLs:"
+        echo "   Africa's Talking: $at_url"
+        echo "   Twilio: $twilio_url"
+        echo "🌐 ngrok dashboard: http://localhost:4040"
+        return 0
+    else
+        echo "📞 SMS Webhook URLs for production:"
+        echo "   Africa's Talking: https://your-domain.com/api/v1/webhooks/sms/at"
+        echo "   Twilio: https://your-domain.com/api/v1/webhooks/sms/twilio"
+        echo ""
+        echo "💡 Start with --dev or --ngrok to get live webhook URLs"
+        return 1
+    fi
+}
+
 # Function to install ngrok
 install_ngrok() {
     echo "🔧 Installing ngrok..."
@@ -191,23 +249,26 @@ start_ngrok() {
     rm -f .ngrok_url .webhook_url_at .webhook_url_twilio .ngrok_status .ngrok_pid
     sleep 2
     
+    # Create status file to indicate ngrok is starting
+    echo "starting" > .ngrok_status
+    
     # Start ngrok in a new terminal window
     echo "⏳ Starting ngrok in new terminal window..."
     
     case "$(uname -s)" in
         Darwin*)
-            # macOS - use Terminal.app
+            # macOS - use Terminal.app with enhanced status tracking
             if [ -n "$subdomain_arg" ]; then
-                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && ngrok http $port $subdomain_arg\""
+                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && echo 'starting' > .ngrok_status && ngrok http $port $subdomain_arg & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status\""
             else
-                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && ngrok http $port\""
+                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && echo 'starting' > .ngrok_status && ngrok http $port & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status\""
             fi
             ;;
         Linux*)
-            # Linux - try different terminal emulators
-            local ngrok_cmd="ngrok http $port"
+            # Linux - try different terminal emulators with enhanced status tracking
+            local ngrok_cmd="echo 'starting' > .ngrok_status && ngrok http $port & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status"
             if [ -n "$subdomain_arg" ]; then
-                ngrok_cmd="$ngrok_cmd $subdomain_arg"
+                ngrok_cmd="echo 'starting' > .ngrok_status && ngrok http $port $subdomain_arg & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status"
             fi
             
             if command -v gnome-terminal &> /dev/null; then
@@ -219,11 +280,13 @@ start_ngrok() {
             else
                 echo "⚠️  No suitable terminal emulator found. Starting ngrok in background..."
                 ngrok http $port $subdomain_arg &
+                echo $! > .ngrok_pid
             fi
             ;;
         *)
             echo "⚠️  Unsupported OS for new terminal. Starting ngrok in background..."
             ngrok http $port $subdomain_arg &
+            echo $! > .ngrok_pid
             ;;
     esac
     
@@ -231,12 +294,24 @@ start_ngrok() {
     echo "   Waiting for ngrok to establish tunnel..."
     sleep 8
     
-    # Try to get the public URL
+    # Enhanced tunnel establishment checking with status tracking
     local ngrok_url
     local api_response
+    local tunnel_ready=false
     echo "   Checking ngrok API for tunnel URL..."
     
-    for i in {1..20}; do
+    # Wait for the tunnel to be established by checking the API
+    for i in {1..30}; do
+        # Check if ngrok process is still running
+        if [ -f ".ngrok_pid" ]; then
+            local ngrok_pid=$(cat .ngrok_pid 2>/dev/null)
+            if [ -n "$ngrok_pid" ] && ! kill -0 $ngrok_pid 2>/dev/null; then
+                echo "❌ ngrok process died unexpectedly"
+                echo "failed" > .ngrok_status
+                return 1
+            fi
+        fi
+        
         api_response=$(curl -s http://localhost:4040/api/tunnels 2>/dev/null)
         if [ $? -eq 0 ] && [ -n "$api_response" ]; then
             # Try different methods to extract URL
@@ -249,15 +324,17 @@ start_ngrok() {
             fi
             
             if [ -n "$ngrok_url" ] && [ "$ngrok_url" != "null" ]; then
+                tunnel_ready=true
                 break
             fi
         fi
         
-        echo "   Attempt $i/20: Waiting for tunnel..."
+        echo "   Attempt $i/30: Waiting for tunnel..."
         sleep 2
     done
     
-    if [ -n "$ngrok_url" ] && [ "$ngrok_url" != "null" ]; then
+    if [ "$tunnel_ready" = "true" ]; then
+        echo "ready" > .ngrok_status
         echo "✅ ngrok tunnel established!"
         echo "📡 Public URL: $ngrok_url"
         echo "📞 SMS Webhook URLs:"
@@ -275,6 +352,7 @@ start_ngrok() {
         
         return 0
     else
+        echo "failed" > .ngrok_status
         echo "❌ Could not retrieve ngrok URL automatically"
         echo ""
         echo "🌐 Please check the ngrok terminal window or dashboard at:"
@@ -307,8 +385,38 @@ start_ngrok() {
 # Function to stop ngrok
 stop_ngrok() {
     echo "🛑 Stopping ngrok tunnel..."
+    
+    # Check if we have a PID file and kill the process gracefully
+    if [ -f ".ngrok_pid" ]; then
+        local ngrok_pid=$(cat .ngrok_pid 2>/dev/null)
+        if [ -n "$ngrok_pid" ] && kill -0 $ngrok_pid 2>/dev/null; then
+            echo "   Sending SIGTERM to ngrok process $ngrok_pid..."
+            kill -TERM $ngrok_pid
+            
+            # Wait for graceful shutdown
+            for i in {1..5}; do
+                if ! kill -0 $ngrok_pid 2>/dev/null; then
+                    echo "   ngrok process stopped gracefully"
+                    break
+                fi
+                sleep 1
+            done
+            
+            # Force kill if still running
+            if kill -0 $ngrok_pid 2>/dev/null; then
+                echo "   Force killing ngrok process..."
+                kill -KILL $ngrok_pid
+            fi
+        fi
+    fi
+    
+    # Kill any remaining ngrok processes
     pkill -f ngrok || true
-    rm -f .ngrok_url .webhook_url_at .webhook_url_twilio
+    
+    # Update status and clean up files
+    echo "stopped" > .ngrok_status
+    rm -f .ngrok_url .webhook_url_at .webhook_url_twilio .ngrok_pid
+    
     echo "✅ ngrok tunnel stopped"
     echo "💡 You can close the ngrok terminal window now"
 }
@@ -360,6 +468,14 @@ while [[ $# -gt 0 ]]; do
             WORKERS="$2"
             shift 2
             ;;
+        --status)
+            check_ngrok_status
+            exit 0
+            ;;
+        --webhooks)
+            show_webhook_urls
+            exit 0
+            ;;
         -h|--help)
             echo "Usage: $0 [OPTIONS]"
             echo ""
@@ -375,6 +491,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --ngrok            Force enable ngrok tunnel"
             echo "  --no-ngrok         Disable ngrok tunnel"
             echo "  --subdomain NAME   Use specific ngrok subdomain (requires paid plan)"
+            echo "  --status           Check ngrok tunnel status and exit"
+            echo "  --webhooks         Show SMS webhook URLs and exit"
             echo ""
             echo "Examples:"
             echo "  $0 --dev                    # Development with ngrok tunnel"
@@ -382,6 +500,8 @@ while [[ $# -gt 0 ]]; do
             echo "  $0 --dev --port 9000        # Development on custom port with ngrok"
             echo "  $0 --qa --subdomain sms-ai  # QA with custom ngrok subdomain"
             echo "  $0 --dev --no-ngrok         # Development without ngrok (localhost only)"
+            echo "  $0 --status                 # Check ngrok status"
+            echo "  $0 --webhooks               # Show webhook URLs"
             exit 0
             ;;
         *)

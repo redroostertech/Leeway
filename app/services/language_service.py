@@ -10,7 +10,8 @@ from pathlib import Path
 import json
 
 import fasttext
-from langdetect import detect, LangDetectError
+from langdetect import detect
+from langdetect.lang_detect_exception import LangDetectException
 
 from ..core.config import settings
 from ..core.logging import log_error, logger
@@ -92,7 +93,7 @@ class LanguageDetector:
             "lg": {
                 "common_words": [
                     "ne", "ku", "mu", "wa", "ba", "ki", "ssente", "nju", "mazzi",
-                    "emmere", "nnimiro", "ebirime", kasooli", "muceere", "mwasuze"
+                    "emmere", "nnimiro", "ebirime", "kasooli", "muceere", "mwasuze"
                 ],
                 "greetings": ["mwasuze", "osibye", "gyebale"],
                 "questions": ["ki", "ludda", "ddi", "ngeri", "ani"],
@@ -235,7 +236,7 @@ class LanguageDetector:
                 return ("en", 0.7)
             
             return None
-        except (LangDetectError, Exception):
+        except (LangDetectException, Exception):
             return None
     
     def _combine_detections(self, detections: List[Tuple[str, float]]) -> Tuple[str, float]:
@@ -381,7 +382,7 @@ class TextProcessor:
             },
             "sw": {
                 "crops": ["mahindi", "mchele", "ngano", "maharage", "muhogo", "kiazi", 
-                         "ndizi", "kahawa", "chai", pambe"],
+                         "ndizi", "kahawa", "chai", "pambe"],
                 "diseases": ["ugonjwa", "wadudu", "kuvu", "kinga"],
                 "activities": ["panda", "vuna", "mbolea", "umwagilia", "nyunyiza"]
             }
