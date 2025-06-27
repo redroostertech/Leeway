@@ -1,0 +1,564 @@
+#!/bin/bash
+
+# Chirp AI Restaurant Assistant - Quick Start Script
+# This script provides a simple way to set up and run the application
+
+set -e  # Exit on any error
+
+# Cleanup function to stop ngrok on exit
+cleanup() {
+    if [[ "$USE_NGROK" == "true" ]]; then
+        echo ""
+        echo "🛑 Shutting down..."
+        stop_ngrok
+    fi
+}
+
+# Set trap to call cleanup function on script exit
+trap cleanup EXIT INT TERM
+
+# Default values
+ENVIRONMENT="dev"
+PORT=8000
+HOST="127.0.0.1"
+WORKERS=1
+USE_NGROK=false
+NGROK_SUBDOMAIN=""
+
+# Function to check if a port is in use
+check_port() {
+    local port=$1
+    if lsof -Pi :$port -sTCP:LISTEN -t >/dev/null 2>&1; then
+        return 0  # Port is in use
+    else
+        return 1  # Port is free
+    fi
+}
+
+# Function to kill processes using a specific port
+kill_port() {
+    local port=$1
+    echo "🔍 Checking port $port..."
+    
+    if check_port $port; then
+        echo "⚠️  Port $port is in use. Finding and terminating processes..."
+        
+        # Get all process IDs using the port (including CLOSED connections)
+        local all_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
+        local listen_pids=$(lsof -Pi :$port -sTCP:LISTEN -t 2>/dev/null || true)
+        
+        if [ -n "$all_pids" ] || [ -n "$listen_pids" ]; then
+            # Combine both sets of PIDs
+            local combined_pids=$(echo -e "$all_pids\n$listen_pids" | sort -u | tr '\n' ' ')
+            echo "📋 Found processes using port $port: $combined_pids"
+            
+            # Try graceful termination first
+            echo "🛑 Attempting graceful shutdown (SIGTERM)..."
+            for pid in $combined_pids; do
+                if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
+                    if kill -TERM $pid 2>/dev/null; then
+                        echo "   Sent SIGTERM to process $pid"
+                    fi
+                fi
+            done
+            
+            # Wait a moment for graceful shutdown
+            sleep 3
+            
+            # Check if processes are still running and force kill if necessary
+            local remaining_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
+            if [ -n "$remaining_pids" ]; then
+                echo "💀 Some processes still running. Force killing (SIGKILL)..."
+                for pid in $remaining_pids; do
+                    if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
+                        if kill -KILL $pid 2>/dev/null; then
+                            echo "   Force killed process $pid"
+                        fi
+                    fi
+                done
+                sleep 2
+            fi
+            
+            # Final check
+            if check_port $port; then
+                echo "❌ Warning: Port $port may still be in use. Trying additional cleanup..."
+                
+                # Try killing any Python processes that might be lingering
+                local python_pids=$(ps aux | grep python | grep -E "(run\.py|uvicorn|fastapi)" | grep -v grep | awk '{print $2}' || true)
+                if [ -n "$python_pids" ]; then
+                    echo "🐍 Found Python web server processes: $python_pids"
+                    for pid in $python_pids; do
+                        if kill -KILL $pid 2>/dev/null; then
+                            echo "   Killed Python process $pid"
+                        fi
+                    done
+                    sleep 1
+                fi
+                
+                # Final final check
+                if check_port $port; then
+                    echo "⚠️  Port $port still in use. Will try to start anyway..."
+                else
+                    echo "✅ Port $port is now free after additional cleanup"
+                fi
+            else
+                echo "✅ Port $port is now free"
+            fi
+        fi
+    else
+        echo "✅ Port $port is free"
+    fi
+}
+
+# Function to clean up common Chirp application ports
+cleanup_ports() {
+    echo ""
+    echo "🧹 Cleaning up ports..."
+    echo "======================"
+    
+    # Always check the target port
+    kill_port $PORT
+    
+    # Also check common Chirp ports to prevent conflicts
+    local common_ports=(8000 8001 8002)
+    
+    for common_port in "${common_ports[@]}"; do
+        # Skip if it's the same as our target port (already checked)
+        if [ "$common_port" != "$PORT" ]; then
+            kill_port $common_port
+        fi
+    done
+    
+    echo ""
+    echo "🎯 Port cleanup completed. Ready to start on port $PORT"
+    echo ""
+}
+
+# Function to check if ngrok is installed
+check_ngrok() {
+    if command -v ngrok &> /dev/null; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+# Function to install ngrok
+install_ngrok() {
+    echo "🔧 Installing ngrok..."
+    
+    case "$(uname -s)" in
+        Darwin*)
+            if command -v brew &> /dev/null; then
+                brew install ngrok/ngrok/ngrok
+            else
+                echo "❌ Homebrew not found. Please install ngrok manually:"
+                echo "   Visit: https://ngrok.com/download"
+                return 1
+            fi
+            ;;
+        Linux*)
+            # Download and install ngrok for Linux
+            curl -s https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
+            echo "deb https://ngrok-agent.s3.amazonaws.com buster main" | sudo tee /etc/apt/sources.list.d/ngrok.list
+            sudo apt update && sudo apt install ngrok
+            ;;
+        *)
+            echo "❌ Unsupported OS. Please install ngrok manually:"
+            echo "   Visit: https://ngrok.com/download"
+            return 1
+            ;;
+    esac
+    
+    echo "✅ ngrok installed successfully"
+    return 0
+}
+
+# Function to start ngrok tunnel in new terminal
+start_ngrok() {
+    local port=$1
+    local subdomain_arg=""
+    
+    if [ -n "$NGROK_SUBDOMAIN" ]; then
+        subdomain_arg="--subdomain=$NGROK_SUBDOMAIN"
+        echo "🌐 Starting ngrok tunnel with subdomain: $NGROK_SUBDOMAIN"
+    else
+        echo "🌐 Starting ngrok tunnel for port $port..."
+    fi
+    
+    # Kill any existing ngrok processes and clean up files
+    pkill -f ngrok || true
+    rm -f .ngrok_url .webhook_url .ngrok_status .ngrok_pid
+    sleep 2
+    
+    # Start ngrok in a new terminal window
+    echo "⏳ Starting ngrok in new terminal window..."
+    
+    case "$(uname -s)" in
+        Darwin*)
+            # macOS - use Terminal.app with a simple approach
+            if [ -n "$subdomain_arg" ]; then
+                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for Chirp AI (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && ngrok http $port $subdomain_arg\""
+            else
+                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for Chirp AI (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && ngrok http $port\""
+            fi
+            ;;
+        Linux*)
+            # Linux - try different terminal emulators
+            local ngrok_cmd="ngrok http $port"
+            if [ -n "$subdomain_arg" ]; then
+                ngrok_cmd="$ngrok_cmd $subdomain_arg"
+            fi
+            
+            if command -v gnome-terminal &> /dev/null; then
+                gnome-terminal -- bash -c "echo '🌐 Starting ngrok tunnel for Chirp AI (Port: $port)'; echo 'Keep this terminal open while using the app'; echo ''; $ngrok_cmd"
+            elif command -v xterm &> /dev/null; then
+                xterm -e "bash -c \"echo '🌐 Starting ngrok tunnel for Chirp AI (Port: $port)'; echo 'Keep this terminal open while using the app'; echo ''; $ngrok_cmd; exec bash\"" &
+            elif command -v konsole &> /dev/null; then
+                konsole -e bash -c "echo '🌐 Starting ngrok tunnel for Chirp AI (Port: $port)'; echo 'Keep this terminal open while using the app'; echo ''; $ngrok_cmd; exec bash"
+            else
+                echo "⚠️  No suitable terminal emulator found. Starting ngrok in background..."
+                ngrok http $port $subdomain_arg &
+            fi
+            ;;
+        *)
+            echo "⚠️  Unsupported OS for new terminal. Starting ngrok in background..."
+            ngrok http $port $subdomain_arg &
+            ;;
+    esac
+    
+    echo "   A new terminal window should have opened with ngrok"
+    echo "   Waiting for ngrok to establish tunnel..."
+    sleep 8
+    
+    # Try to get the public URL
+    local ngrok_url
+    local api_response
+    echo "   Checking ngrok API for tunnel URL..."
+    
+    for i in {1..20}; do
+        api_response=$(curl -s http://localhost:4040/api/tunnels 2>/dev/null)
+        if [ $? -eq 0 ] && [ -n "$api_response" ]; then
+            # Try different methods to extract URL
+            if command -v jq &> /dev/null; then
+                ngrok_url=$(echo "$api_response" | jq -r '.tunnels[]?.public_url' 2>/dev/null | grep https | head -1)
+            fi
+            
+            if [ -z "$ngrok_url" ] || [ "$ngrok_url" = "null" ]; then
+                ngrok_url=$(echo "$api_response" | grep -o 'https://[^"]*\.ngrok[^"]*' | head -1)
+            fi
+            
+            if [ -n "$ngrok_url" ] && [ "$ngrok_url" != "null" ]; then
+                break
+            fi
+        fi
+        
+        echo "   Attempt $i/20: Waiting for tunnel..."
+        sleep 2
+    done
+    
+    if [ -n "$ngrok_url" ] && [ "$ngrok_url" != "null" ]; then
+        echo "✅ ngrok tunnel established!"
+        echo "📡 Public URL: $ngrok_url"
+        echo "📞 Twilio webhook URL: $ngrok_url/api/twilio/voice"
+        echo "🌐 ngrok dashboard: http://localhost:4040"
+        echo ""
+        echo "💡 Keep the ngrok terminal window open while using the app"
+        echo ""
+        
+        # Store the URL in files
+        echo "$ngrok_url" > .ngrok_url
+        echo "$ngrok_url/api/twilio/voice" > .webhook_url
+        
+        return 0
+    else
+        echo "❌ Could not retrieve ngrok URL automatically"
+        echo ""
+        echo "🌐 Please check the ngrok terminal window or dashboard at:"
+        echo "   http://localhost:4040"
+        echo ""
+        echo "📋 Look for the 'Forwarding' URL (https://....ngrok.io)"
+        echo "   Your webhook URL will be: https://your-url.ngrok.io/api/twilio/voice"
+        echo ""
+        
+        # Debug info
+        if [ -n "$api_response" ]; then
+            echo "🔍 Debug - API Response received:"
+            echo "$api_response" | head -3
+            echo ""
+        fi
+        
+        read -p "Continue with app startup anyway? [Y/n]: " -n 1 -r
+        echo
+        if [[ $REPLY =~ ^[Nn]$ ]]; then
+            return 1
+        else
+            echo "✅ Continuing with app startup..."
+            return 0
+        fi
+    fi
+}
+
+# Function to stop ngrok
+stop_ngrok() {
+    echo "🛑 Stopping ngrok tunnel..."
+    pkill -f ngrok || true
+    rm -f .ngrok_url .webhook_url
+    echo "✅ ngrok tunnel stopped"
+    echo "💡 You can close the ngrok terminal window now"
+}
+
+# Parse command line arguments
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --dev)
+            ENVIRONMENT="dev"
+            PORT=8001  # Use different port for dev to avoid conflicts
+            USE_NGROK=true
+            shift
+            ;;
+        --qa|--staging)
+            ENVIRONMENT="qa"
+            PORT=8002
+            USE_NGROK=true
+            shift
+            ;;
+        --prod|--production)
+            ENVIRONMENT="prod"
+            PORT=8000
+            HOST="0.0.0.0"
+            WORKERS=4
+            USE_NGROK=false
+            shift
+            ;;
+        --ngrok)
+            USE_NGROK=true
+            shift
+            ;;
+        --no-ngrok)
+            USE_NGROK=false
+            shift
+            ;;
+        --subdomain)
+            NGROK_SUBDOMAIN="$2"
+            shift 2
+            ;;
+        --port)
+            PORT="$2"
+            shift 2
+            ;;
+        --host)
+            HOST="$2"
+            shift 2
+            ;;
+        --workers)
+            WORKERS="$2"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: $0 [OPTIONS]"
+            echo ""
+            echo "Environment Options:"
+            echo "  --dev              Development mode (port 8001, auto-starts ngrok)"
+            echo "  --qa, --staging    QA/Staging mode (port 8002, auto-starts ngrok)"
+            echo "  --prod, --production  Production mode (port 8000, all interfaces, no ngrok)"
+            echo ""
+            echo "Configuration Options:"
+            echo "  --port PORT        Override port number"
+            echo "  --host HOST        Override host (default: 127.0.0.1 for dev, 0.0.0.0 for prod)"
+            echo "  --workers NUM      Number of workers (production mode only)"
+            echo "  --ngrok            Force enable ngrok tunnel"
+            echo "  --no-ngrok         Disable ngrok tunnel"
+            echo "  --subdomain NAME   Use specific ngrok subdomain (requires paid plan)"
+            echo ""
+            echo "Examples:"
+            echo "  $0 --dev                    # Development with ngrok tunnel"
+            echo "  $0 --prod                   # Production on port 8000"
+            echo "  $0 --dev --port 9000        # Development on custom port with ngrok"
+            echo "  $0 --qa --subdomain myapp   # QA with custom ngrok subdomain"
+            echo "  $0 --dev --no-ngrok         # Development without ngrok (localhost only)"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1"
+            echo "Use --help for usage information"
+            exit 1
+            ;;
+    esac
+done
+
+echo "🐦 Chirp AI Restaurant Assistant - Quick Start"
+echo "=============================================="
+echo "Environment: $ENVIRONMENT"
+echo "Port: $PORT"
+echo "Host: $HOST"
+if [[ "$ENVIRONMENT" == "prod" ]]; then
+    echo "Workers: $WORKERS"
+fi
+if [[ "$USE_NGROK" == "true" ]]; then
+    echo "Ngrok: Enabled"
+    if [ -n "$NGROK_SUBDOMAIN" ]; then
+        echo "Subdomain: $NGROK_SUBDOMAIN"
+    fi
+else
+    echo "Ngrok: Disabled"
+fi
+echo
+
+# Check if lsof is available for port checking
+if ! command -v lsof &> /dev/null; then
+    echo "⚠️  lsof not found. Skipping port cleanup."
+    echo "   Install lsof to enable automatic port cleanup: brew install lsof (on macOS)"
+else
+    # Clean up ports before starting
+    cleanup_ports
+fi
+
+# Check if Python is available
+if ! command -v python3 &> /dev/null; then
+    echo "❌ Python 3 is required but not installed."
+    echo "   Please run ./setup.sh first to install all dependencies."
+    exit 1
+fi
+
+# Run setup if virtual environment doesn't exist
+if [ ! -d "venv" ]; then
+    echo "🔧 First time setup - running setup script..."
+    ./setup.sh
+    
+    if [ $? -ne 0 ]; then
+        echo "❌ Setup failed. Please check the errors above."
+        exit 1
+    fi
+    
+    echo ""
+    echo "✅ Setup completed successfully!"
+    echo ""
+fi
+
+# Environment file management
+ENV_FILE=".env"
+
+# Handle environment-specific .env files
+case $ENVIRONMENT in
+    dev)
+        if [ -f ".env.dev" ]; then
+            ENV_FILE=".env.dev"
+            echo "📄 Using development environment file: .env.dev"
+        elif [ -f ".env" ]; then
+            ENV_FILE=".env"
+            echo "📄 Using default environment file: .env"
+        fi
+        ;;
+    qa)
+        if [ -f ".env.qa" ] || [ -f ".env.staging" ]; then
+            ENV_FILE=$([ -f ".env.qa" ] && echo ".env.qa" || echo ".env.staging")
+            echo "📄 Using QA/staging environment file: $ENV_FILE"
+        elif [ -f ".env" ]; then
+            ENV_FILE=".env"
+            echo "📄 Using default environment file: .env - consider creating .env.qa"
+        fi
+        ;;
+    prod)
+        if [ -f ".env.prod" ] || [ -f ".env.production" ]; then
+            ENV_FILE=$([ -f ".env.prod" ] && echo ".env.prod" || echo ".env.production")
+            echo "📄 Using production environment file: $ENV_FILE"
+        elif [ -f ".env" ]; then
+            ENV_FILE=".env"
+            echo "⚠️  Using default environment file: .env - recommend creating .env.prod for production"
+        fi
+        ;;
+esac
+
+# Check if environment file exists
+if [ ! -f "$ENV_FILE" ]; then
+    echo "❌ Environment file not found: $ENV_FILE"
+    if [ "$ENV_FILE" != ".env" ]; then
+        echo "💡 You can:"
+        echo "   1. Create $ENV_FILE by copying .env.example"
+        echo "   2. Use default .env file if it exists"
+        echo "   3. Run ./setup.sh to create .env"
+    else
+        echo "   Running setup..."
+        ./setup.sh
+    fi
+    exit 1
+fi
+
+# Set environment file for the application
+if [[ "$ENV_FILE" != ".env" ]]; then
+    export DOTENV_PATH="$ENV_FILE"
+fi
+
+# Handle ngrok tunnel for non-production environments
+if [[ "$USE_NGROK" == "true" ]]; then
+    echo "🌐 Setting up ngrok tunnel for webhook access..."
+    
+    # Check if ngrok is installed
+    if ! check_ngrok; then
+        echo "❌ ngrok not found. Installing ngrok..."
+        if ! install_ngrok; then
+            echo "❌ Failed to install ngrok. Please install manually and restart."
+            exit 1
+        fi
+    fi
+    
+    # Start ngrok tunnel
+    if ! start_ngrok $PORT; then
+        echo "❌ Failed to start ngrok tunnel. Continuing with localhost only..."
+        USE_NGROK=false
+    fi
+fi
+
+echo ""
+echo "🚀 Starting Chirp AI Restaurant Assistant..."
+echo ""
+echo "The application will be available at:"
+echo "   http://$HOST:$PORT"
+echo ""
+
+if [[ "$USE_NGROK" == "true" ]] && [ -f ".webhook_url" ]; then
+    WEBHOOK_URL=$(cat .webhook_url)
+    echo "📞 Twilio webhook URL (ngrok tunnel):"
+    echo "   $WEBHOOK_URL"
+    echo ""
+    echo "🌐 ngrok dashboard: http://localhost:4040"
+else
+    echo "📞 Twilio webhook URL for production:"
+    echo "   https://your-domain.com/api/twilio/voice"
+fi
+echo ""
+echo "Press Ctrl+C to stop the server"
+echo ""
+
+# Build run command based on environment and parameters
+RUN_ARGS="$ENVIRONMENT --port $PORT --host $HOST"
+
+if [[ "$ENVIRONMENT" == "prod" ]]; then
+    RUN_ARGS="$RUN_ARGS --workers $WORKERS"
+fi
+
+echo "Running: python3 run.py $RUN_ARGS"
+echo
+
+# Execute the application with error handling
+echo "🚀 Starting the application..."
+python3 run.py $RUN_ARGS
+APP_EXIT_CODE=$?
+
+if [ $APP_EXIT_CODE -ne 0 ]; then
+    echo ""
+    echo "❌ Application failed to start (exit code: $APP_EXIT_CODE)"
+    
+    # Check if it's a port conflict
+    if lsof -Pi :$PORT -sTCP:LISTEN >/dev/null 2>&1; then
+        echo "🔍 Port $PORT is still in use. Attempting additional cleanup..."
+        kill_port $PORT
+        echo ""
+        echo "🔄 Retrying application startup..."
+        exec python3 run.py $RUN_ARGS
+    else
+        echo "💡 Check the error messages above for troubleshooting"
+        exit $APP_EXIT_CODE
+    fi
+fi

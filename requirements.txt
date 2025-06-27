@@ -1,0 +1,88 @@
+# SMS-Based AI Chat Service - Dependencies
+
+# Core Framework
+fastapi>=0.104.1,<0.105.0
+uvicorn[standard]>=0.24.0,<0.25.0
+pydantic>=2.5.0,<3.0.0
+pydantic-settings>=2.1.0,<3.0.0
+
+# AI/ML Stack
+langchain>=0.1.0,<0.2.0
+langchain-core>=0.1.16,<0.2.0
+langgraph>=0.0.26,<0.1.0
+llama-index>=0.10.1,<0.11.0
+llama-index-core>=0.10.1,<0.11.0
+
+# AI Provider SDKs
+anthropic>=0.8.0,<0.9.0
+google-generativeai>=0.3.0,<0.4.0
+openai>=1.12.0,<2.0.0
+
+# SMS Gateways
+requests>=2.31.0,<3.0.0
+httpx>=0.26.0,<0.27.0
+twilio>=8.10.0,<9.0.0
+
+# Database & Caching
+motor>=3.3.0,<4.0.0  # MongoDB async driver
+redis>=5.0.0,<6.0.0
+pymongo>=4.6.0,<5.0.0
+
+# Vector Database
+chromadb>=0.4.0,<0.5.0
+sentence-transformers>=2.2.0,<3.0.0
+
+# Language Processing
+fasttext>=0.9.2,<1.0.0
+langdetect>=1.0.9,<2.0.0
+
+# Message Queue
+celery>=5.3.0,<6.0.0
+redis>=5.0.0,<6.0.0  # For Celery broker
+
+# Authentication & Security
+python-jose[cryptography]>=3.3.0,<4.0.0
+passlib[bcrypt]>=1.7.4,<2.0.0
+python-multipart>=0.0.6,<1.0.0
+
+# Monitoring & Logging
+loguru>=0.7.0,<1.0.0
+prometheus-client>=0.19.0,<1.0.0
+sentry-sdk[fastapi]>=1.40.0,<2.0.0
+
+# Background Tasks
+celery>=5.3.0,<6.0.0
+flower>=2.0.0,<3.0.0  # Celery monitoring
+
+# Development & Testing
+pytest>=7.4.0,<8.0.0
+pytest-asyncio>=0.23.0,<1.0.0
+pytest-cov>=4.1.0,<5.0.0
+httpx>=0.26.0,<0.27.0  # For testing FastAPI
+factory-boy>=3.3.0,<4.0.0  # Test data generation
+
+# Code Quality
+black>=23.12.0,<24.0.0
+ruff>=0.1.9,<1.0.0
+mypy>=1.8.0,<2.0.0
+pre-commit>=3.6.0,<4.0.0
+
+# Configuration & Environment
+python-dotenv>=1.0.0,<2.0.0
+pyyaml>=6.0.1,<7.0.0
+
+# HTTP & API
+aiofiles>=23.2.1,<24.0.0
+jinja2>=3.1.2,<4.0.0
+
+# Data Processing
+pandas>=2.1.0,<3.0.0  # For analytics and reporting
+numpy>=1.24.0,<2.0.0
+
+# Utilities
+python-dateutil>=2.8.2,<3.0.0
+pytz>=2023.3
+
+# Optional: For local development
+jupyter>=1.0.0,<2.0.0
+ipython>=8.0.0,<9.0.0

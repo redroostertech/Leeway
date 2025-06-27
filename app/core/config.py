@@ -1,0 +1,274 @@
+"""
+Core configuration management for SMS-Based AI Chat Service.
+Handles environment variables, validation, and settings hierarchy.
+"""
+
+import os
+from typing import List, Dict, Any, Optional
+from functools import lru_cache
+from pydantic import BaseSettings, Field, validator
+from pydantic_settings import BaseSettings as PydanticSettings
+
+
+class DatabaseSettings(PydanticSettings):
+    """Database configuration settings."""
+    
+    mongodb_url: str = Field(..., env="MONGODB_URL")
+    redis_url: str = Field(..., env="REDIS_URL")
+    rabbitmq_url: str = Field(..., env="RABBITMQ_URL")
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class SMSGatewaySettings(PydanticSettings):
+    """SMS gateway configuration settings."""
+    
+    # Africa's Talking
+    africas_talking_api_key: str = Field(..., env="AFRICAS_TALKING_API_KEY")
+    africas_talking_username: str = Field(..., env="AFRICAS_TALKING_USERNAME")
+    
+    # Twilio
+    twilio_account_sid: Optional[str] = Field(None, env="TWILIO_ACCOUNT_SID")
+    twilio_auth_token: Optional[str] = Field(None, env="TWILIO_AUTH_TOKEN")
+    
+    # Provider configuration
+    sms_provider_primary: str = Field("africas_talking", env="SMS_PROVIDER_PRIMARY")
+    sms_provider_fallback: str = Field("twilio", env="SMS_PROVIDER_FALLBACK")
+    
+    # SMS settings
+    sms_rate_limit: int = Field(60, env="SMS_RATE_LIMIT")
+    sms_max_length: int = Field(160, env="SMS_MAX_LENGTH")
+    sms_webhook_secret: str = Field("default-webhook-secret", env="SMS_WEBHOOK_SECRET")
+    sms_delivery_reports: bool = Field(True, env="SMS_DELIVERY_REPORTS")
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class AIProviderSettings(PydanticSettings):
+    """AI provider configuration settings."""
+    
+    # API Keys
+    gemini_api_key: Optional[str] = Field(None, env="GEMINI_API_KEY")
+    claude_api_key: Optional[str] = Field(None, env="CLAUDE_API_KEY")
+    openai_api_key: Optional[str] = Field(None, env="OPENAI_API_KEY")
+    
+    # ChromaDB
+    chroma_host: str = Field("chroma", env="CHROMA_HOST")
+    chroma_port: int = Field(8000, env="CHROMA_PORT")
+    
+    # Cost optimization
+    ai_routing_enabled: bool = Field(True, env="AI_ROUTING_ENABLED")
+    max_cost_per_query: float = Field(0.0035, env="MAX_COST_PER_QUERY")
+    cost_tracking_enabled: bool = Field(True, env="COST_TRACKING_ENABLED")
+    
+    # Provider costs (USD)
+    gemini_flash_cost: float = Field(0.00010, env="GEMINI_FLASH_COST")
+    claude_haiku_cost: float = Field(0.00060, env="CLAUDE_HAIKU_COST")
+    gpt4o_mini_cost: float = Field(0.00078, env="GPT4O_MINI_COST")
+    
+    @validator("gemini_api_key", "claude_api_key", "openai_api_key")
+    def validate_api_keys(cls, v, field):
+        if v is None:
+            return v
+        if len(v.strip()) < 10:
+            raise ValueError(f"{field.name} must be at least 10 characters long")
+        return v.strip()
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class LanguageSettings(PydanticSettings):
+    """Language and RAG configuration settings."""
+    
+    # RAG Configuration
+    rag_enabled: bool = Field(True, env="RAG_ENABLED")
+    embedding_model: str = Field(
+        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        env="EMBEDDING_MODEL"
+    )
+    chunk_size: int = Field(256, env="CHUNK_SIZE")
+    retrieval_k: int = Field(3, env="RETRIEVAL_K")
+    similarity_threshold: float = Field(0.75, env="SIMILARITY_THRESHOLD")
+    
+    # Language support
+    supported_languages: List[str] = Field(
+        ["sw", "en", "yo", "ha", "lg"],
+        env="SUPPORTED_LANGUAGES"
+    )
+    fasttext_model_path: str = Field(
+        "data/languages/lid.176.bin",
+        env="FASTTEXT_MODEL_PATH"
+    )
+    
+    @validator("supported_languages", pre=True)
+    def parse_languages(cls, v):
+        if isinstance(v, str):
+            return [lang.strip() for lang in v.split(",")]
+        return v
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class MemorySettings(PydanticSettings):
+    """Memory system configuration settings."""
+    
+    memory_enabled: bool = Field(True, env="MEMORY_ENABLED")
+    reflection_enabled: bool = Field(True, env="REFLECTION_ENABLED")
+    learning_enabled: bool = Field(True, env="LEARNING_ENABLED")
+    working_memory_ttl: int = Field(1800, env="WORKING_MEMORY_TTL")  # 30 minutes
+    episodic_memory_retention_days: int = Field(180, env="EPISODIC_MEMORY_RETENTION_DAYS")
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class PaymentSettings(PydanticSettings):
+    """Payment integration configuration settings."""
+    
+    # M-Pesa
+    mpesa_consumer_key: str = Field(..., env="MPESA_CONSUMER_KEY")
+    mpesa_consumer_secret: Optional[str] = Field(None, env="MPESA_CONSUMER_SECRET")
+    mpesa_shortcode: str = Field("174379", env="MPESA_SHORTCODE")
+    mpesa_passkey: Optional[str] = Field(None, env="MPESA_PASSKEY")
+    mpesa_environment: str = Field("sandbox", env="MPESA_ENVIRONMENT")
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class ApplicationSettings(PydanticSettings):
+    """Main application configuration settings."""
+    
+    # Application
+    debug: bool = Field(False, env="DEBUG")
+    log_level: str = Field("INFO", env="LOG_LEVEL")
+    host: str = Field("0.0.0.0", env="HOST")
+    port: int = Field(1738, env="PORT")
+    workers: int = Field(4, env="WORKERS")
+    reload: bool = Field(False, env="RELOAD")
+    
+    # Security
+    secret_key: str = Field(..., env="SECRET_KEY")
+    jwt_secret_key: str = Field(..., env="JWT_SECRET_KEY")
+    cors_origins: List[str] = Field(
+        ["http://localhost:3000", "http://localhost:8000"],
+        env="CORS_ORIGINS"
+    )
+    
+    # Testing
+    testing: bool = Field(False, env="TESTING")
+    mock_sms_providers: bool = Field(False, env="MOCK_SMS_PROVIDERS")
+    mock_ai_providers: bool = Field(False, env="MOCK_AI_PROVIDERS")
+    mock_payment_providers: bool = Field(False, env="MOCK_PAYMENT_PROVIDERS")
+    
+    @validator("cors_origins", pre=True)
+    def parse_cors_origins(cls, v):
+        if isinstance(v, str):
+            # Handle JSON-like string format
+            if v.startswith("[") and v.endswith("]"):
+                import json
+                return json.loads(v)
+            return [origin.strip() for origin in v.split(",")]
+        return v
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+
+class Settings:
+    """Centralized settings manager."""
+    
+    def __init__(self):
+        self.database = DatabaseSettings()
+        self.sms_gateway = SMSGatewaySettings()
+        self.ai_provider = AIProviderSettings()
+        self.language = LanguageSettings()
+        self.memory = MemorySettings()
+        self.payment = PaymentSettings()
+        self.application = ApplicationSettings()
+    
+    @property
+    def is_development(self) -> bool:
+        """Check if running in development mode."""
+        return self.application.debug or self.application.testing
+    
+    @property
+    def is_production(self) -> bool:
+        """Check if running in production mode."""
+        return not self.is_development
+    
+    def get_ai_provider_costs(self) -> Dict[str, float]:
+        """Get AI provider costs mapping."""
+        return {
+            "gemini-flash": self.ai_provider.gemini_flash_cost,
+            "claude-haiku": self.ai_provider.claude_haiku_cost,
+            "gpt-4o-mini": self.ai_provider.gpt4o_mini_cost,
+        }
+    
+    def get_available_ai_providers(self) -> List[str]:
+        """Get list of available AI providers based on API keys."""
+        providers = []
+        if self.ai_provider.gemini_api_key:
+            providers.append("gemini-flash")
+        if self.ai_provider.claude_api_key:
+            providers.append("claude-haiku")
+        if self.ai_provider.openai_api_key:
+            providers.append("gpt-4o-mini")
+        return providers
+    
+    def get_sms_providers(self) -> Dict[str, str]:
+        """Get SMS provider configuration."""
+        return {
+            "primary": self.sms_gateway.sms_provider_primary,
+            "fallback": self.sms_gateway.sms_provider_fallback,
+        }
+    
+    def validate_configuration(self) -> List[str]:
+        """Validate configuration and return list of warnings/errors."""
+        warnings = []
+        
+        # Check AI providers
+        available_providers = self.get_available_ai_providers()
+        if not available_providers:
+            warnings.append("No AI providers configured - service will not function")
+        elif len(available_providers) < 2:
+            warnings.append("Only one AI provider configured - cost optimization limited")
+        
+        # Check SMS providers
+        if not self.sms_gateway.africas_talking_api_key:
+            warnings.append("Africa's Talking API key missing - primary SMS provider unavailable")
+        
+        if (self.sms_gateway.sms_provider_fallback == "twilio" and 
+            not self.sms_gateway.twilio_account_sid):
+            warnings.append("Twilio configured as fallback but credentials missing")
+        
+        # Check security
+        if self.application.secret_key == "your-super-secret-key-change-this-in-production":
+            warnings.append("Default secret key detected - change for production")
+        
+        # Check M-Pesa
+        if not self.payment.mpesa_consumer_secret and self.payment.mpesa_environment == "production":
+            warnings.append("M-Pesa consumer secret missing for production environment")
+        
+        return warnings
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    """Get cached settings instance."""
+    return Settings()
+
+
+# Global settings instance
+settings = get_settings()
