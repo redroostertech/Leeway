@@ -3,11 +3,12 @@ Admin API endpoints for super admin portal.
 Provides authentication, statistics, and system management.
 """
 
-from datetime import datetime, timedelta
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request
+from datetime import datetime, timedelta, timezone
+from typing import List, Optional, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.security import OAuth2PasswordRequestForm
 
 from ..core.logging import logger
 from ..models.admin import AdminStats, AdminActivityLog
@@ -15,7 +16,8 @@ from ..models.base import APIResponse
 from ..services.admin_service import admin_service
 from ..services.analytics_service import analytics_service
 from ..services.cost_tracker import cost_tracker
-from .dependencies import get_current_admin_user
+from ..services.auth_service import auth_service, AdminUser, UserRole
+from .dependencies import get_current_admin_user, require_admin, require_operator, require_viewer, check_service_health
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -40,125 +42,292 @@ async def admin_dashboard():
         return HTMLResponse(content="<h1>Admin Dashboard</h1><p>Dashboard not found</p>")
 
 
-@router.post("/api/login")
-async def admin_login(request: Request):
+@router.post("/auth/login")
+async def admin_login(form_data: OAuth2PasswordRequestForm = Depends()):
     """Admin login endpoint."""
     try:
-        form_data = await request.form()
-        username = form_data.get("username", "")
-        password = form_data.get("password", "")
+        # Authenticate user
+        user = await auth_service.authenticate_user(form_data.username, form_data.password)
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid credentials",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         
-        if not username or not password:
-            raise HTTPException(status_code=400, detail="Username and password required")
+        # Check if account is locked
+        if user.locked_until and user.locked_until > datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Account is temporarily locked due to failed attempts"
+            )
         
-        result = await admin_service.login(username, password, request)
-        return result
+        # Create tokens
+        access_token = auth_service.create_access_token(user)
+        refresh_token = auth_service.create_refresh_token(user)
+        
+        # Update last login
+        user.last_login = datetime.now(timezone.utc)
+        user.failed_attempts = 0
+        
+        logger.info(f"Admin login successful: {user.username}")
+        
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "bearer",
+            "expires_in": auth_service.access_token_expire_minutes * 60,
+            "user": {
+                "username": user.username,
+                "email": user.email,
+                "role": user.role.value
+            }
+        }
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Admin login error: {e}")
+        logger.error(f"Login error: {e}")
         raise HTTPException(status_code=500, detail="Login failed")
 
 
-@router.post("/api/logout")
-async def admin_logout(request: Request, current_user = Depends(get_current_admin_user)):
+@router.post("/auth/logout")
+async def admin_logout(request: Request, current_user: AdminUser = Depends(get_current_admin_user)):
     """Admin logout endpoint."""
     try:
-        # Get token from Authorization header
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-        else:
-            token = ""
+        # Get token from request
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header.split(" ")[1]
+            auth_service.blacklist_token(token)
         
-        result = await admin_service.logout(token, request)
-        return result
+        logger.info(f"Admin logout: {current_user.username}")
+        return {"message": "Successfully logged out"}
         
     except Exception as e:
-        logger.error(f"Admin logout error: {e}")
+        logger.error(f"Logout error: {e}")
         raise HTTPException(status_code=500, detail="Logout failed")
 
 
+@router.post("/auth/refresh")
+async def refresh_token(request: Request):
+    """Refresh access token using refresh token."""
+    try:
+        # Get refresh token from request
+        auth_header = request.headers.get("Authorization")
+        if not auth_header or not auth_header.startswith("Bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing refresh token"
+            )
+        
+        refresh_token = auth_header.split(" ")[1]
+        
+        # Verify refresh token
+        jwt_payload = auth_service.verify_token(refresh_token)
+        if not jwt_payload:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid refresh token"
+            )
+        
+        # Check if it's a refresh token
+        if jwt_payload.get("type") != "refresh":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token type"
+            )
+        
+        # Get user
+        user = await auth_service.get_user_by_id(jwt_payload.user_id)
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User not found or inactive"
+            )
+        
+        # Create new access token
+        new_access_token = auth_service.create_access_token(user)
+        
+        logger.info(f"Token refreshed for user: {user.username}")
+        
+        return {
+            "access_token": new_access_token,
+            "token_type": "bearer",
+            "expires_in": auth_service.access_token_expire_minutes * 60
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Token refresh error: {e}")
+        raise HTTPException(status_code=500, detail="Token refresh failed")
+
+
+@router.get("/auth/me")
+async def get_current_user_info(current_user: AdminUser = Depends(get_current_admin_user)):
+    """Get current user information."""
+    return {
+        "username": current_user.username,
+        "email": current_user.email,
+        "role": current_user.role.value,
+        "is_active": current_user.is_active,
+        "last_login": current_user.last_login
+    }
+
+
 @router.get("/api/stats")
-async def get_admin_stats(current_user = Depends(get_current_admin_user)):
+async def get_admin_stats(current_user: AdminUser = Depends(require_viewer)):
     """Get system statistics for admin dashboard."""
     try:
-        # Get basic stats
-        basic_stats = await admin_service.get_stats()
+        # Get analytics summary with trends
+        stats_with_trends = await analytics_service.get_dashboard_stats_with_trends()
         
-        # Get cost and usage metrics
+        # Get cost summary
         usage_metrics = await cost_tracker.get_daily_usage_summary()
         cost_breakdown = await cost_tracker.get_cost_breakdown(period_days=7)
         
-        # Enhanced stats with analytics
-        enhanced_stats = AdminStats(
-            total_sms_sent=basic_stats.total_sms_sent + usage_metrics.total_sms_sent,
-            total_sms_received=basic_stats.total_sms_received,
-            active_conversations=basic_stats.active_conversations,
-            ai_queries_today=usage_metrics.total_ai_queries,
-            system_health=basic_stats.system_health,
-            uptime_seconds=basic_stats.uptime_seconds,
-            memory_usage_mb=basic_stats.memory_usage_mb,
-            cpu_usage_percent=basic_stats.cpu_usage_percent
-        )
+        # Format data for frontend
+        stats_data = {
+            "total_sms_sent": stats_with_trends["total_sms_sent"],
+            "total_sms_sent_trend": stats_with_trends["total_sms_sent_trend"],
+            "total_sms_received": stats_with_trends["total_sms_received"],
+            "total_sms_received_trend": stats_with_trends["total_sms_received_trend"],
+            "active_conversations": stats_with_trends["active_conversations"],
+            "active_conversations_trend": stats_with_trends["active_conversations_trend"],
+            "ai_queries_today": stats_with_trends["ai_queries_today"],
+            "ai_queries_today_trend": stats_with_trends["ai_queries_today_trend"],
+            "costs": {
+                "usage": usage_metrics,
+                "breakdown": cost_breakdown
+            },
+            "user": {
+                "username": current_user.username,
+                "role": current_user.role.value
+            }
+        }
         
         return APIResponse(
             success=True,
-            message="Statistics retrieved successfully",
+            message="Admin statistics retrieved",
+            data=stats_data
+        )
+        
+    except Exception as e:
+        logger.error(f"Admin stats error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve admin statistics",
+            error=str(e)
+        )
+
+
+@router.get("/api/analytics")
+async def get_analytics_data(
+    period_days: int = 7,
+    current_user: AdminUser = Depends(require_viewer)
+):
+    """Get analytics data for the specified period."""
+    try:
+        analytics_data = await analytics_service.generate_system_analytics(f"{period_days}d")
+        
+        return APIResponse(
+            success=True,
+            message="Analytics data retrieved",
             data={
-                "stats": enhanced_stats.dict(),
-                "cost_metrics": {
-                    "daily_cost": usage_metrics.total_cost_usd,
-                    "ai_cost": usage_metrics.ai_cost_usd,
-                    "sms_cost": usage_metrics.sms_cost_usd,
-                    "memory_cost": usage_metrics.memory_cost_usd,
-                    "active_users": usage_metrics.active_users
-                },
-                "cost_breakdown": cost_breakdown
+                "period_days": period_days,
+                "analytics": analytics_data.dict(),
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
             }
         )
         
     except Exception as e:
-        logger.error(f"Error getting admin stats: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve statistics")
+        logger.error(f"Analytics data error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve analytics data",
+            error=str(e)
+        )
 
 
 @router.get("/api/activity")
 async def get_activity_logs(
-    limit: int = 100,
-    current_user = Depends(get_current_admin_user)
+    limit: int = 20,
+    current_user: AdminUser = Depends(require_viewer)
 ):
-    """Get recent activity logs."""
+    """Get recent activity logs for admin dashboard."""
     try:
-        # Get admin activity logs
-        admin_logs = await admin_service.get_activity_logs(limit)
-        
-        # Get privacy audit logs
-        audit_logs = await analytics_service.get_privacy_audit_logs(limit)
+        # Get activity logs from analytics service
+        activity_logs = await analytics_service.get_recent_activity_logs(limit=limit)
         
         return APIResponse(
             success=True,
-            message="Activity logs retrieved successfully",
-            data={
-                "admin_activity": [log.dict() for log in admin_logs],
-                "privacy_audit": audit_logs
-        }
+            message="Activity logs retrieved",
+            data=activity_logs,
+            user={
+                "username": current_user.username,
+                "role": current_user.role.value
+            }
         )
         
     except Exception as e:
-        logger.error(f"Error getting activity logs: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve activity logs")
+        logger.error(f"Activity logs error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve activity logs",
+            error=str(e)
+        )
+
+
+@router.get("/api/costs")
+async def get_cost_data(
+    period_days: int = 7,
+    current_user: AdminUser = Depends(require_viewer)
+):
+    """Get cost data for the specified period."""
+    try:
+        cost_breakdown = await cost_tracker.get_cost_breakdown(period_days)
+        daily_costs = await cost_tracker.get_daily_cost_trends(period_days)
+        provider_costs = await cost_tracker.get_provider_cost_comparison(period_days)
+        
+        return APIResponse(
+            success=True,
+            message="Cost data retrieved",
+            data={
+                "period_days": period_days,
+                "breakdown": cost_breakdown,
+                "daily_trends": daily_costs,
+                "provider_comparison": provider_costs,
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
+            }
+        )
+        
+    except Exception as e:
+        logger.error(f"Cost data error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve cost data",
+            error=str(e)
+        )
 
 
 @router.get("/api/health")
-async def get_system_health(current_user = Depends(get_current_admin_user)):
+async def get_system_health(current_user: AdminUser = Depends(require_viewer)):
     """Get system health information."""
     try:
-        # Get basic health stats
-        basic_stats = await admin_service.get_stats()
+        # Check service health
+        health_status = await check_service_health()
         
-        # Get cost alerts
+        # Get memory usage
+        memory_info = await analytics_service.get_memory_usage_summary()
+        
+        # Get cost status
         daily_cost = await cost_tracker.get_daily_cost()
         budget_status = {
             "daily_cost": daily_cost,
@@ -167,233 +336,198 @@ async def get_system_health(current_user = Depends(get_current_admin_user)):
             "budget_percentage": (daily_cost / cost_tracker.daily_budget_usd) * 100 if cost_tracker.daily_budget_usd > 0 else 0
         }
         
-        # Determine system status
-        system_status = "healthy"
-        if budget_status["budget_percentage"] > 90:
-            system_status = "warning"
-        if budget_status["budget_percentage"] > 100:
-            system_status = "error"
+        # Format data for frontend
+        health_data = {
+            "status": health_status.get("status", "healthy"),
+            "uptime_seconds": health_status.get("uptime_seconds", 0),
+            "memory_usage_mb": memory_info.get("memory_usage_mb", 0),
+            "cpu_usage_percent": memory_info.get("cpu_usage_percent", 0),
+            "health": health_status,
+            "memory": memory_info,
+            "budget": budget_status,
+            "user": {
+                "username": current_user.username,
+                "role": current_user.role.value
+            }
+        }
         
         return APIResponse(
             success=True,
-            message="System health retrieved successfully",
-            data={
-                "status": system_status,
-                "uptime_seconds": basic_stats.uptime_seconds,
-                "memory_usage_mb": basic_stats.memory_usage_mb,
-                "cpu_usage_percent": basic_stats.cpu_usage_percent,
-                "budget_status": budget_status
-            }
+            message="System health retrieved",
+            data=health_data
         )
         
     except Exception as e:
-        logger.error(f"Error getting system health: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve system health")
-
-
-@router.get("/api/analytics/summary")
-async def get_analytics_summary(
-    period_days: int = 7,
-    current_user = Depends(get_current_admin_user)
-):
-    """Get analytics summary for the specified period."""
-    try:
-        # Get system analytics
-        system_analytics = await analytics_service.generate_system_analytics("daily")
-        
-        # Get cost breakdown
-        cost_breakdown = await cost_tracker.get_cost_breakdown(period_days)
-        
-        # Get user behavior insights
-        user_insights = await analytics_service.get_user_behavior_insights(period_days)
-        
+        logger.error(f"System health error: {e}")
         return APIResponse(
-            success=True,
-            message="Analytics summary retrieved successfully",
-            data={
-                "system_analytics": system_analytics.dict() if system_analytics else {},
-                "cost_breakdown": cost_breakdown,
-                "user_insights": user_insights,
-                "period_days": period_days
-            }
+            success=False,
+            message="Failed to retrieve system health",
+            error=str(e)
         )
-        
-    except Exception as e:
-        logger.error(f"Error getting analytics summary: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve analytics summary")
 
 
-@router.get("/api/analytics/costs")
-async def get_cost_analytics(
-    period_days: int = 30,
-    current_user = Depends(get_current_admin_user)
-):
-    """Get detailed cost analytics."""
-    try:
-        cost_breakdown = await cost_tracker.get_cost_breakdown(period_days)
-        
-        # Get daily cost trends
-        daily_costs = await cost_tracker.get_daily_cost_trends(period_days)
-        
-        # Get provider cost comparison
-        provider_costs = await cost_tracker.get_provider_cost_comparison(period_days)
-        
-        return APIResponse(
-            success=True,
-            message="Cost analytics retrieved successfully",
-            data={
-                "cost_breakdown": cost_breakdown,
-                "daily_trends": daily_costs,
-                "provider_comparison": provider_costs,
-                "period_days": period_days
-            }
-        )
-        
-    except Exception as e:
-        logger.error(f"Error getting cost analytics: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve cost analytics")
-
-
-@router.get("/api/analytics/users")
+@router.get("/api/users")
 async def get_user_analytics(
-    limit: int = 100,
-    current_user = Depends(get_current_admin_user)
+    period_days: int = 7,
+    current_user: AdminUser = Depends(require_viewer)
 ):
-    """Get user analytics and behavior patterns."""
+    """Get user analytics data."""
     try:
-        # Get top users by activity
-        top_users = await analytics_service.get_top_active_users(limit)
-        
-        # Get user engagement metrics
-        engagement_metrics = await analytics_service.get_engagement_metrics()
-        
-        # Get geographic distribution
-        geographic_distribution = await analytics_service.get_geographic_distribution()
+        user_analytics = await analytics_service.get_user_analytics_summary(period_days)
         
         return APIResponse(
             success=True,
-            message="User analytics retrieved successfully",
+            message="User analytics retrieved",
             data={
-                "top_users": top_users,
-                "engagement_metrics": engagement_metrics,
-                "geographic_distribution": geographic_distribution
+                "period_days": period_days,
+                "user_analytics": user_analytics,
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
             }
         )
         
     except Exception as e:
-        logger.error(f"Error getting user analytics: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve user analytics")
+        logger.error(f"User analytics error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve user analytics",
+            error=str(e)
+        )
 
 
-@router.get("/api/privacy/compliance")
-async def get_privacy_compliance(current_user = Depends(get_current_admin_user)):
-    """Get privacy compliance status."""
+@router.get("/api/privacy")
+async def get_privacy_compliance(current_user: AdminUser = Depends(require_viewer)):
+    """Get privacy compliance data."""
     try:
-        # Get consent statistics
-        consent_stats = await analytics_service.get_consent_statistics()
-        
-        # Get data retention status
-        retention_status = await analytics_service.get_data_retention_status()
-        
-        # Get GDPR compliance metrics
-        gdpr_metrics = await analytics_service.get_gdpr_compliance_metrics()
+        privacy_data = await analytics_service.get_privacy_compliance_summary()
         
         return APIResponse(
             success=True,
-            message="Privacy compliance data retrieved successfully",
+            message="Privacy compliance data retrieved",
             data={
-                "consent_statistics": consent_stats,
-                "retention_status": retention_status,
-                "gdpr_metrics": gdpr_metrics
+                "privacy": privacy_data,
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
             }
         )
         
     except Exception as e:
-        logger.error(f"Error getting privacy compliance: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve privacy compliance data")
+        logger.error(f"Privacy compliance error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve privacy compliance data",
+            error=str(e)
+        )
 
 
-@router.post("/api/privacy/cleanup")
-async def trigger_data_cleanup(current_user = Depends(get_current_admin_user)):
-    """Trigger data cleanup for expired records."""
+@router.post("/api/cleanup")
+async def trigger_data_cleanup(current_user: AdminUser = Depends(require_operator)):
+    """Trigger data cleanup for GDPR compliance."""
     try:
-        # Clean up expired analytics data
+        # Clean up old analytics data
         analytics_cleanup = await analytics_service.cleanup_expired_data()
         
-        # Clean up expired cost records
+        # Clean up old cost records
         cost_cleanup = await cost_tracker.cleanup_old_records()
-        
-        # Clean up expired memory data
-        memory_cleanup = await admin_service.cleanup_expired_sessions()
         
         return APIResponse(
             success=True,
-            message="Data cleanup completed successfully",
+            message="Data cleanup completed",
             data={
                 "analytics_cleanup": analytics_cleanup,
                 "cost_cleanup": cost_cleanup,
-                "memory_cleanup": memory_cleanup
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
             }
         )
         
     except Exception as e:
-        logger.error(f"Error during data cleanup: {e}")
-        raise HTTPException(status_code=500, detail="Data cleanup failed")
+        logger.error(f"Data cleanup error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to complete data cleanup",
+            error=str(e)
+        )
 
 
 @router.get("/api/settings")
-async def get_system_settings(current_user = Depends(get_current_admin_user)):
+async def get_system_settings(current_user: AdminUser = Depends(require_viewer)):
     """Get system configuration settings."""
     try:
-        return APIResponse(
-            success=True,
-            message="System settings retrieved successfully",
-            data={
-                "cost_limits": {
-                    "daily_budget_usd": cost_tracker.daily_budget_usd,
-                    "user_daily_limit_usd": cost_tracker.user_daily_limit_usd,
-                    "emergency_threshold_usd": cost_tracker.emergency_threshold_usd
-                },
-                "retention_policies": analytics_service.retention_policies,
+        settings_data = {
+            "cost_limits": {
+                "daily_budget_usd": cost_tracker.daily_budget_usd,
+                "user_daily_limit_usd": cost_tracker.user_daily_limit_usd,
+                "emergency_threshold_usd": cost_tracker.emergency_threshold_usd
+            },
+            "providers": {
                 "ai_provider_costs": cost_tracker.ai_provider_costs,
                 "sms_provider_costs": cost_tracker.sms_provider_costs
+            },
+            "retention": {
+                "message_retention_hours": 24,
+                "analytics_retention_days": 30,
+                "cost_retention_days": 90
+            }
+        }
+        
+        return APIResponse(
+            success=True,
+            message="System settings retrieved",
+            data={
+                "settings": settings_data,
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
             }
         )
         
     except Exception as e:
-        logger.error(f"Error getting system settings: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve system settings")
+        logger.error(f"System settings error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to retrieve system settings",
+            error=str(e)
+        )
 
 
-@router.post("/api/settings/update")
+@router.put("/api/settings")
 async def update_system_settings(
-    settings_update: dict,
-    current_user = Depends(get_current_admin_user)
+    cost_limits: Dict[str, float],
+    current_user: AdminUser = Depends(require_admin)
 ):
-    """Update system configuration settings."""
+    """Update system configuration settings (admin only)."""
     try:
         # Update cost limits
-        if "cost_limits" in settings_update:
-            cost_limits = settings_update["cost_limits"]
-            if "daily_budget_usd" in cost_limits:
-                cost_tracker.daily_budget_usd = cost_limits["daily_budget_usd"]
-            if "user_daily_limit_usd" in cost_limits:
-                cost_tracker.user_daily_limit_usd = cost_limits["user_daily_limit_usd"]
-            if "emergency_threshold_usd" in cost_limits:
-                cost_tracker.emergency_threshold_usd = cost_limits["emergency_threshold_usd"]
+        cost_tracker.daily_budget_usd = cost_limits["daily_budget_usd"]
+        cost_tracker.user_daily_limit_usd = cost_limits["user_daily_limit_usd"]
+        cost_tracker.emergency_threshold_usd = cost_limits["emergency_threshold_usd"]
         
-        # Log the settings update
-        await admin_service.log_activity(
-            username=current_user.username,
-            action="updated_system_settings",
-            details=settings_update
-        )
+        logger.info(f"System settings updated by {current_user.username}")
         
         return APIResponse(
             success=True,
-            message="System settings updated successfully"
+            message="System settings updated",
+            data={
+                "updated_settings": cost_limits,
+                "user": {
+                    "username": current_user.username,
+                    "role": current_user.role.value
+                }
+            }
         )
         
     except Exception as e:
-        logger.error(f"Error updating system settings: {e}")
-        raise HTTPException(status_code=500, detail="Failed to update system settings") 
+        logger.error(f"Update settings error: {e}")
+        return APIResponse(
+            success=False,
+            message="Failed to update system settings",
+            error=str(e)
+        ) 

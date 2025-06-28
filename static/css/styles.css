@@ -93,6 +93,14 @@ body {
     transform: none;
 }
 
+    background: #fff;
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-family: 'Courier New', monospace;
+    font-weight: bold;
+    color: #dc3545;
+}
+
 /* Dashboard Styles */
 .dashboard-container {
     min-height: 100vh;

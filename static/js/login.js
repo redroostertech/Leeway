@@ -25,17 +25,17 @@ $(document).ready(function() {
 
         // Make login request
         $.ajax({
-            url: '/admin/api/login',
+            url: '/admin/auth/login',
             method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({
+            contentType: 'application/x-www-form-urlencoded',
+            data: {
                 username: username,
                 password: password
-            }),
+            },
             success: function(response) {
-                if (response.success) {
+                if (response.access_token) {
                     // Store token
-                    localStorage.setItem('admin_token', response.token);
+                    localStorage.setItem('admin_token', response.access_token);
                     localStorage.setItem('admin_user', JSON.stringify(response.user));
                     
                     showSuccess('Login successful! Redirecting...');
@@ -45,7 +45,7 @@ $(document).ready(function() {
                         window.location.href = '/admin/dashboard';
                     }, 1000);
                 } else {
-                    showError(response.message || 'Login failed');
+                    showError('Login failed - invalid response');
                 }
             },
             error: function(xhr) {

@@ -12,6 +12,7 @@ import redis.asyncio as redis
 
 from ..core.config import settings
 from ..core.logging import logger, log_error
+from ..services.auth_service import auth_service, AdminUser, UserRole
 
 
 # Security scheme
@@ -52,23 +53,90 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         return None
     
     try:
-        # TODO: Implement JWT token validation
-        # For now, return a placeholder
-        return "authenticated_user"
+        # Validate JWT token
+        jwt_payload = auth_service.verify_token(credentials.credentials)
+        if not jwt_payload:
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        
+        # Get user from database
+        user = await auth_service.get_user_by_id(jwt_payload.user_id)
+        if not user or not user.is_active:
+            raise HTTPException(status_code=401, detail="User not found or inactive")
+        
+        # Check token version (for logout/invalidation)
+        if user.token_version != jwt_payload.token_version:
+            raise HTTPException(status_code=401, detail="Token has been invalidated")
+        
+        return user.username
+    except HTTPException:
+        raise
     except Exception as e:
         log_error(e, {"operation": "get_current_user"})
         raise HTTPException(status_code=401, detail="Invalid authentication credentials")
 
 
-def get_current_admin_user(token: str = Depends(oauth2_scheme)):
-    # TODO: Replace with real JWT validation and admin user lookup
-    if not token or token != "admin-token":
+async def get_current_admin_user(token: str = Depends(oauth2_scheme)) -> AdminUser:
+    """Get current admin user from JWT token."""
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing admin credentials",
+            detail="Missing authentication token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return {"username": "admin"}
+    
+    # Verify token
+    jwt_payload = auth_service.verify_token(token)
+    if not jwt_payload:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Get user from database
+    user = await auth_service.get_user_by_id(jwt_payload.user_id)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Check if user is active
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is disabled",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Check token version (for logout/invalidation)
+    if user.token_version != jwt_payload.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been invalidated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    return user
+
+
+def require_role(required_role: UserRole):
+    """Dependency to require specific user role."""
+    def role_checker(current_user: AdminUser = Depends(get_current_admin_user)) -> AdminUser:
+        if not auth_service.has_permission(current_user, required_role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required role: {required_role.value}"
+            )
+        return current_user
+    return role_checker
+
+
+# Role-based dependencies
+require_admin = require_role(UserRole.ADMIN)
+require_operator = require_role(UserRole.OPERATOR)
+require_viewer = require_role(UserRole.VIEWER)
 
 
 class RateLimiter:

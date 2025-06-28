@@ -12,6 +12,11 @@ $(document).ready(function() {
     $('#userName').text(user.username || 'Admin');
     $('#userRole').text(user.role || 'Administrator');
     $('#userAvatar').text((user.username || 'A').charAt(0).toUpperCase());
+    
+    // Add user email if available
+    if (user.email) {
+        $('#userRole').text(user.role + ' • ' + user.email);
+    }
 
     // Initialize dashboard
     loadDashboardData();
@@ -101,6 +106,18 @@ $(document).ready(function() {
         $('#smsReceived').text(data.total_sms_received || 0);
         $('#activeConversations').text(data.active_conversations || 0);
         $('#aiQueries').text(data.ai_queries_today || 0);
+
+        // Update percentage changes using new IDs
+        $('#smsSentTrend').text(formatTrend(data.total_sms_sent_trend) + ' from yesterday');
+        $('#smsReceivedTrend').text(formatTrend(data.total_sms_received_trend) + ' from yesterday');
+        $('#activeConversationsTrend').text(formatTrend(data.active_conversations_trend) + ' from yesterday');
+        $('#aiQueriesTrend').text(formatTrend(data.ai_queries_today_trend) + ' from yesterday');
+    }
+
+    function formatTrend(trend) {
+        if (trend === undefined || trend === null) return '';
+        const sign = trend > 0 ? '+' : (trend < 0 ? '' : '');
+        return sign + trend.toFixed(1) + '%';
     }
 
     function updateActivityList(activities) {
@@ -174,7 +191,7 @@ $(document).ready(function() {
 
     function handleLogout() {
         $.ajax({
-            url: '/admin/api/logout',
+            url: '/admin/auth/logout',
             method: 'POST',
             headers: {
                 'Authorization': 'Bearer ' + token
