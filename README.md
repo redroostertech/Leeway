@@ -325,6 +325,55 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - **Email**: support@sms-ai-africa.com
 - **SMS**: Text HELP to 38488 (Kenya)
 
+## Adding Secure Admin Endpoints (Analytics, Cost, Privacy)
+
+To add new secure endpoints for analytics, cost tracking, or privacy data to the admin portal, follow these steps:
+
+### 1. **Define the Endpoint in `app/api/admin.py`**
+
+- Use the FastAPI router for `/admin/api/*` endpoints.
+- Always require authentication by including the dependency: `current_user = Depends(get_current_admin_user)`.
+
+**Example:**
+```python
+@router.get("/api/analytics/new-metric")
+async def get_new_metric(current_user = Depends(get_current_admin_user)):
+    # Your logic here
+    return APIResponse(success=True, data={...})
+```
+
+### 2. **Implement the Logic in a Service**
+- Place business logic in a service file (e.g., `app/services/analytics_service.py`, `app/services/cost_tracker.py`).
+- Keep endpoints thin; call service methods from the API layer.
+
+### 3. **Return a Standardized Response**
+- Use the `APIResponse` model for all admin API responses.
+- Include `success`, `message`, and `data` fields.
+
+**Example:**
+```python
+return APIResponse(
+    success=True,
+    message="New metric retrieved successfully",
+    data={"metric": value}
+)
+```
+
+### 4. **Frontend Integration**
+- The admin dashboard (`static/js/dashboard.js`) sends the JWT token in the `Authorization` header for all AJAX requests.
+- Handle 401 errors by redirecting to the login page.
+
+### 5. **Security Checklist**
+- ✅ All `/admin/api/*` endpoints must use `Depends(get_current_admin_user)`.
+- ✅ Never expose sensitive data on public endpoints.
+- ✅ Validate and sanitize all inputs.
+- ✅ Log admin API access for audit purposes.
+
+### 6. **Testing**
+- Test new endpoints with and without a valid JWT token.
+- Confirm that unauthorized requests are rejected with a 401 error.
+- Verify that the frontend displays the new data correctly.
+
 ---
 
 **Empowering Africa through accessible AI - one SMS at a time** 🌍📱

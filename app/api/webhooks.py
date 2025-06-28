@@ -22,6 +22,9 @@ from ..services.sms_gateway import sms_gateway
 from ..services.ai_router import ai_router
 from ..services.memory_manager import memory_manager
 from ..services.language_service import language_service
+from ..services.analytics_service import analytics_service, AnalyticsContext
+from ..services.cost_tracker import cost_tracker
+from ..services.consent_service import sms_consent_service
 from .dependencies import get_current_user
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -43,12 +46,35 @@ class SMSProcessor:
                 await language_service.initialize()
             if not memory_manager.initialized:
                 await memory_manager.initialize()
+            if not analytics_service.initialized:
+                await analytics_service.initialize()
+            if not cost_tracker.initialized:
+                await cost_tracker.initialize()
+            
+            # Create or get user ID
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
+            # Check for consent/privacy commands first
+            consent_response = await sms_consent_service.handle_consent_request(
+                user_id, phone_number, message_content, "en"  # Language will be detected later
+            )
+            
+            if consent_response[1]:  # If it's a consent command
+                # Send consent response directly
+                await sms_gateway.send_sms(phone_number, consent_response[0])
+                
+                # Track consent interaction (minimal analytics)
+                await cost_tracker.record_sms_cost(user_id, provider, 1, 0.008, phone_number)
+                
+                return {
+                    "success": True,
+                    "phone_number": phone_number,
+                    "message_type": "consent_command",
+                    "response_sent": consent_response[0]
+                }
             
             # Process language and extract context
             language_analysis = await language_service.process_sms_text(message_content)
-            
-            # Create or get user session
-            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Build memory context
             context = await memory_manager.build_context(
@@ -79,6 +105,27 @@ class SMSProcessor:
                 "conversation_history": context.conversation_history[-3:] if context.conversation_history else []
             }
             
+            # Estimate AI cost before processing
+            estimated_tokens = len(language_analysis["normalized_text"].split()) * 2  # Rough estimate
+            estimated_ai_cost = await cost_tracker.estimate_ai_cost("gemini-flash", estimated_tokens)
+            
+            # Check if user can afford this query
+            if not await cost_tracker.can_user_afford_query(user_id, estimated_ai_cost):
+                # Send cost limit message
+                cost_limit_msg = "Daily cost limit reached. Please try again tomorrow."
+                if language_analysis["detected_language"] == "sw":
+                    cost_limit_msg = "Kikomo cha gharama ya leo kimefikia. Jaribu tena kesho."
+                
+                await sms_gateway.send_sms(phone_number, cost_limit_msg)
+                await cost_tracker.record_sms_cost(user_id, provider, 1, 0.008, phone_number)
+                
+                return {
+                    "success": True,
+                    "phone_number": phone_number,
+                    "message_type": "cost_limit",
+                    "response_sent": cost_limit_msg
+                }
+            
             # Process through AI router with fallback
             ai_response = await ai_router.process_with_fallback(
                 query=language_analysis["normalized_text"],
@@ -105,6 +152,35 @@ class SMSProcessor:
             # Send SMS response
             sms_result = await sms_gateway.send_sms(phone_number, formatted_response)
             
+            # Track costs
+            await cost_tracker.record_ai_cost(
+                user_id, ai_response.provider, 
+                estimated_tokens, ai_response.cost, 
+                language_analysis["query_type"]
+            )
+            
+            await cost_tracker.record_sms_cost(
+                user_id, provider, 1, 0.008, phone_number
+            )
+            
+            # Track analytics (if consent given)
+            analytics_context = AnalyticsContext(
+                user_id=user_id,
+                phone_number=phone_number,
+                session_id=context.session_id,
+                query=language_analysis["normalized_text"],
+                response=formatted_response,
+                ai_provider=ai_response.provider,
+                cost=ai_response.cost,
+                latency_ms=ai_response.latency_ms,
+                success=sms_result.success,
+                detected_language=language_analysis["detected_language"],
+                query_intent=language_analysis["query_type"],
+                location=context.location
+            )
+            
+            await analytics_service.track_user_activity(analytics_context)
+            
             # Store interaction in memory
             if ai_response.success:
                 await memory_manager.store_interaction(
@@ -126,7 +202,8 @@ class SMSProcessor:
                 "response_sent": formatted_response,
                 "sms_sent": sms_result.success,
                 "cost": ai_response.cost,
-                "latency_ms": ai_response.latency_ms
+                "latency_ms": ai_response.latency_ms,
+                "analytics_tracked": True
             }
             
         except Exception as e:
@@ -140,6 +217,7 @@ class SMSProcessor:
             error_msg = "Sorry, something went wrong. Please try again."
             try:
                 await sms_gateway.send_sms(phone_number, error_msg)
+                await cost_tracker.record_sms_cost(user_id, provider, 1, 0.008, phone_number)
             except:
                 pass  # Don't fail if error SMS fails
             
