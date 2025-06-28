@@ -13,7 +13,8 @@ from enum import Enum
 from ..core.config import settings
 from ..core.logging import logger
 from ..models.base import BaseModelWithId, PyObjectId, Field
-from ..models.analytics import CostEntry, UsageMetrics
+from ..models.analytics import CostEntry, UsageMetrics, CostEvent
+from motor.motor_asyncio import AsyncIOMotorClient
 
 
 class CostType(str, Enum):
@@ -80,6 +81,10 @@ class CostTracker:
             "daily_cost": 10.0,
             "monthly_cost": 50.0
         }
+        
+        self.mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+        self.db = self.mongo_client.sms_ai_service
+        self.cost_events_collection = self.db.cost_events
     
     async def initialize(self):
         """Initialize the cost tracker service."""
@@ -197,7 +202,7 @@ class CostTracker:
         amount: float,
         metadata: Optional[Dict[str, Any]] = None
     ) -> CostEntry:
-        """Track a cost entry."""
+        """Track a cost entry and log to MongoDB."""
         cost_entry = CostEntry(
             user_id=user_id,
             cost_type=cost_type.value,
@@ -220,6 +225,22 @@ class CostTracker:
             self.daily_usage["memory_operations"] += 1
         
         logger.info(f"Tracked cost: {amount:.4f} for {cost_type.value}")
+        
+        # Log to MongoDB
+        event = CostEvent(
+            user_id=user_id,
+            event_type=cost_type.value,
+            amount=amount,
+            provider=metadata.get("provider") if metadata else None,
+            metadata=metadata or {},
+            timestamp=datetime.now(timezone.utc)
+        )
+        try:
+            await self.cost_events_collection.insert_one(event.dict(by_alias=True))
+            logger.info(f"Logged cost event to MongoDB: {event.event_type} ${event.amount:.4f} for user {user_id}")
+        except Exception as e:
+            logger.error(f"Failed to log cost event to MongoDB: {e}")
+        
         return cost_entry
     
     async def check_user_limits(self, user_id: str, estimated_cost: float) -> Dict[str, Any]:

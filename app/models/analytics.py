@@ -357,4 +357,23 @@ class UsageMetrics(BaseModel):
                 "breakdown": {"ai_query": 8.00, "sms_send": 4.00, "memory_storage": 0.34}
             }
         }
-    } 
+    }
+
+
+class CostEvent(BaseModelWithId):
+    """A single cost/usage event for a user."""
+    user_id: str = Field(..., description="User ID")
+    event_type: str = Field(..., description="Type of event (ai_query, sms_send, memory, etc.)")
+    amount: float = Field(..., description="Cost in USD")
+    provider: Optional[str] = Field(None, description="Provider (AI, SMS, etc.)")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional event metadata")
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class UserCostLimit(BaseModelWithId):
+    """User-specific cost/usage limits."""
+    user_id: str = Field(..., description="User ID")
+    daily_limit: float = Field(10.0, description="Daily cost limit in USD")
+    monthly_limit: float = Field(100.0, description="Monthly cost limit in USD")
+    is_active: bool = Field(True, description="Is limit enforcement active?")
+    last_updated: datetime = Field(default_factory=lambda: datetime.now(timezone.utc)) 

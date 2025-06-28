@@ -515,6 +515,7 @@ class AnalyticsService:
     
     async def generate_system_analytics(self, period_type: str = "daily") -> SystemAnalytics:
         """Generate system-level analytics for the specified period."""
+        await self.ensure_initialized()
         try:
             # Calculate period
             now = datetime.now(timezone.utc)
@@ -648,6 +649,7 @@ class AnalyticsService:
     
     async def get_user_analytics_summary(self, user_id: str) -> Dict[str, Any]:
         """Get analytics summary for a specific user."""
+        await self.ensure_initialized()
         try:
             # Get user profile
             profile_doc = await self.db.user_profiles.find_one({"user_id": user_id})
@@ -682,6 +684,7 @@ class AnalyticsService:
     
     async def get_recent_activity_logs(self, limit: int = 20) -> List[Dict[str, Any]]:
         """Get recent activity logs for admin dashboard."""
+        await self.ensure_initialized()
         try:
             # Get recent audit logs
             audit_cursor = self.db.audit_logs.find().sort("timestamp", -1).limit(limit)
@@ -741,6 +744,7 @@ class AnalyticsService:
 
     async def get_dashboard_stats_with_trends(self) -> dict:
         """Return today's and yesterday's stats and percentage changes for dashboard metrics."""
+        await self.ensure_initialized()
         now = datetime.now(timezone.utc)
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         yesterday_start = today_start - timedelta(days=1)
@@ -786,6 +790,33 @@ class AnalyticsService:
             result[key] = today_val
             result[f"{key}_trend"] = pct
         return result
+
+    async def get_memory_usage_summary(self) -> dict:
+        """Return current memory and CPU usage stats."""
+        try:
+            import psutil
+            mem = psutil.virtual_memory()
+            cpu = psutil.cpu_percent(interval=0.5)
+            return {
+                "memory_usage_mb": round(mem.used / 1024 / 1024, 2),
+                "cpu_usage_percent": cpu
+            }
+        except ImportError:
+            logger.warning("psutil not installed, returning N/A for memory stats.")
+            return {
+                "memory_usage_mb": "N/A",
+                "cpu_usage_percent": "N/A"
+            }
+        except Exception as e:
+            logger.error(f"Error in get_memory_usage_summary: {e}")
+            return {
+                "memory_usage_mb": "N/A",
+                "cpu_usage_percent": "N/A"
+            }
+
+    async def ensure_initialized(self):
+        if self.db is None or self.system_collection is None:
+            await self.initialize()
 
 
 # Global analytics service instance
