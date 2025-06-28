@@ -9,11 +9,12 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from .core.config import settings
 from .core.logging import logger, log_error, setup_standard_logging
-from .api import webhooks, health
+from .api import webhooks, health, admin
 from .services.memory_manager import memory_manager
 from .services.language_service import language_service
 from .services.sms_gateway import sms_gateway
@@ -181,6 +182,10 @@ async def log_requests(request: Request, call_next):
 # Include routers
 app.include_router(webhooks.router, prefix="/api/v1")
 app.include_router(health.router, prefix="/api/v1")
+app.include_router(admin.router)
+
+# Mount static files
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
 # Root endpoint

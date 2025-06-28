@@ -389,7 +389,8 @@ show_all_urls() {
     echo ""
     
     print_info "🔧 Admin & Management:"
-    echo "  • Admin Dashboard:         http://$HOST:$PORT/api/v1/admin/dashboard"
+    echo "  • Admin Login:             http://$HOST:$PORT/admin"
+    echo "  • Admin Dashboard:         http://$HOST:$PORT/admin/dashboard"
     echo "  • RabbitMQ Management:     http://localhost:15672"
     echo "  • Queue Statistics:        http://$HOST:$PORT/api/v1/admin/queue-stats"
     echo "  • Rate Limits:             http://$HOST:$PORT/api/v1/admin/rate-limits"
