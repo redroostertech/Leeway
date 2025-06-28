@@ -60,7 +60,8 @@ class WorkingMemoryManager:
             logger.info("Working memory (Redis) initialized")
         except Exception as e:
             logger.error(f"Failed to initialize Redis: {e}")
-            raise
+            logger.warning("Redis connection failed - continuing without working memory cache")
+            self.redis_client = None
     
     async def get_session(self, session_id: str) -> Optional[SessionData]:
         """Retrieve SMS session data."""
@@ -184,7 +185,9 @@ class EpisodicMemoryManager:
             logger.info("Episodic memory (MongoDB) initialized")
         except Exception as e:
             logger.error(f"Failed to initialize MongoDB: {e}")
-            raise
+            logger.warning("MongoDB connection failed - continuing without episodic memory")
+            self.mongo_client = None
+            self.collection = None
     
     async def store_interaction(self, user_id: str, query: str, response: str,
                               ai_provider: str, cost: float, 
@@ -357,7 +360,9 @@ class SemanticMemoryManager:
             logger.info("Semantic memory (ChromaDB) initialized")
         except Exception as e:
             logger.error(f"Failed to initialize ChromaDB: {e}")
-            raise
+            logger.warning("ChromaDB connection failed - continuing without vector storage")
+            self.chroma_client = None
+            self.chroma_collection = None
     
     async def search_knowledge(self, query: str, location: str = None,
                              n_results: int = 3) -> List[Dict[str, Any]]:
@@ -436,7 +441,9 @@ class MetaMemoryManager:
             logger.info("Meta-memory (MongoDB) initialized")
         except Exception as e:
             logger.error(f"Failed to initialize meta-memory: {e}")
-            raise
+            logger.warning("Meta-memory MongoDB connection failed - continuing without learning patterns")
+            self.meta_mongo_client = None
+            self.meta_collection = None
     
     async def record_ai_performance(self, user_id: str, query: str, 
                                   ai_provider: str, cost: float, 

@@ -5,11 +5,40 @@
 
 set -e  # Exit on any error
 
+# Colors for output
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+# Enhanced output functions
+print_status() {
+    echo -e "${BLUE}[START]${NC} $1"
+}
+
+print_success() {
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
+}
+
+print_warning() {
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+}
+
+print_error() {
+    echo -e "${RED}[ERROR]${NC} $1"
+}
+
+print_info() {
+    echo -e "${CYAN}[INFO]${NC} $1"
+}
+
 # Cleanup function to stop ngrok on exit
 cleanup() {
     if [[ "$USE_NGROK" == "true" ]]; then
         echo ""
-        echo "🛑 Shutting down..."
+        print_status "Shutting down..."
         stop_ngrok
     fi
     
@@ -42,10 +71,10 @@ check_port() {
 # Function to kill processes using a specific port
 kill_port() {
     local port=$1
-    echo "🔍 Checking port $port..."
+    print_info "Checking port $port..."
     
     if check_port $port; then
-        echo "⚠️  Port $port is in use. Finding and terminating processes..."
+        print_warning "Port $port is in use. Finding and terminating processes..."
         
         # Get all process IDs using the port
         local all_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
@@ -54,14 +83,14 @@ kill_port() {
         if [ -n "$all_pids" ] || [ -n "$listen_pids" ]; then
             # Combine both sets of PIDs
             local combined_pids=$(echo -e "$all_pids\n$listen_pids" | sort -u | tr '\n' ' ')
-            echo "📋 Found processes using port $port: $combined_pids"
+            print_info "Found processes using port $port: $combined_pids"
             
             # Try graceful termination first
-            echo "🛑 Attempting graceful shutdown (SIGTERM)..."
+            print_status "Attempting graceful shutdown (SIGTERM)..."
             for pid in $combined_pids; do
                 if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
                     if kill -TERM $pid 2>/dev/null; then
-                        echo "   Sent SIGTERM to process $pid"
+                        print_info "   Sent SIGTERM to process $pid"
                     fi
                 fi
             done
@@ -72,69 +101,215 @@ kill_port() {
             # Check if processes are still running and force kill if necessary
             local remaining_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
             if [ -n "$remaining_pids" ]; then
-                echo "💀 Some processes still running. Force killing (SIGKILL)..."
+                print_warning "Some processes still running. Force killing (SIGKILL)..."
                 for pid in $remaining_pids; do
                     if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
                         if kill -KILL $pid 2>/dev/null; then
-                            echo "   Force killed process $pid"
+                            print_info "   Force killed process $pid"
                         fi
                     fi
                 done
                 sleep 2
             fi
             
+            # Additional aggressive cleanup for the specific port
+            print_info "Performing additional cleanup for port $port..."
+            
+            # Try killing any Python processes that might be lingering
+            local python_pids=$(ps aux | grep python | grep -E "(uvicorn|fastapi|main\.py)" | grep -v grep | awk '{print $2}' || true)
+            if [ -n "$python_pids" ]; then
+                print_info "Found Python web server processes: $python_pids"
+                for pid in $python_pids; do
+                    if kill -KILL $pid 2>/dev/null; then
+                        print_info "   Killed Python process $pid"
+                    fi
+                done
+                sleep 1
+            fi
+            
+            # Try killing any Node.js processes that might be using the port
+            local node_pids=$(ps aux | grep node | grep -v grep | awk '{print $2}' || true)
+            if [ -n "$node_pids" ]; then
+                print_info "Found Node.js processes: $node_pids"
+                for pid in $node_pids; do
+                    if kill -KILL $pid 2>/dev/null; then
+                        print_info "   Killed Node.js process $pid"
+                    fi
+                done
+                sleep 1
+            fi
+            
             # Final check
             if check_port $port; then
-                echo "❌ Warning: Port $port may still be in use. Trying additional cleanup..."
-                
-                # Try killing any Python processes that might be lingering
-                local python_pids=$(ps aux | grep python | grep -E "(uvicorn|fastapi|main\.py)" | grep -v grep | awk '{print $2}' || true)
-                if [ -n "$python_pids" ]; then
-                    echo "🐍 Found Python web server processes: $python_pids"
-                    for pid in $python_pids; do
-                        if kill -KILL $pid 2>/dev/null; then
-                            echo "   Killed Python process $pid"
-                        fi
-                    done
-                    sleep 1
-                fi
-                
-                # Final final check
-                if check_port $port; then
-                    echo "⚠️  Port $port still in use. Will try to start anyway..."
-                else
-                    echo "✅ Port $port is now free after additional cleanup"
-                fi
+                print_warning "Port $port still in use after aggressive cleanup. Will try to start anyway..."
+                print_info "You may need to manually kill processes or use a different port"
             else
-                echo "✅ Port $port is now free"
+                print_success "Port $port is now free after aggressive cleanup"
             fi
         fi
     else
-        echo "✅ Port $port is free"
+        print_success "Port $port is free"
     fi
 }
 
-# Function to clean up common application ports
-cleanup_ports() {
+# Function to check which service ports are currently in use
+check_service_ports_status() {
+    # Separate application ports from database service ports
+    local app_ports=(
+        $PORT
+        1738  # Default dev port
+        1739  # QA/staging port
+        8000  # Common web server port
+        8001  # Alternative web server port
+        8002  # Alternative web server port
+    )
+    
+    local db_ports=(
+        27017 # MongoDB
+        6379  # Redis
+        8001  # ChromaDB
+        5672  # RabbitMQ AMQP
+        15672 # RabbitMQ Management UI
+        4040  # ngrok web interface
+    )
+    
+    local app_ports_in_use=()
+    local db_ports_in_use=()
+    local app_ports_free=()
+    local db_ports_free=()
+    
+    print_info "Checking current port status..."
+    
+    # Check application ports
+    for port in "${app_ports[@]}"; do
+        if [[ -n "$port" ]] && [[ "$port" =~ ^[0-9]+$ ]]; then
+            if check_port $port; then
+                app_ports_in_use+=($port)
+            else
+                app_ports_free+=($port)
+            fi
+        fi
+    done
+    
+    # Check database service ports
+    for port in "${db_ports[@]}"; do
+        if [[ -n "$port" ]] && [[ "$port" =~ ^[0-9]+$ ]]; then
+            if check_port $port; then
+                db_ports_in_use+=($port)
+            else
+                db_ports_free+=($port)
+            fi
+        fi
+    done
+    
+    # Report application port conflicts (these are problematic)
+    if [ ${#app_ports_in_use[@]} -gt 0 ]; then
+        print_warning "Found ${#app_ports_in_use[@]} application ports in use (CONFLICTS):"
+        for port in "${app_ports_in_use[@]}"; do
+            local service_name=""
+            case $port in
+                1738|1739) service_name="SMS AI Service" ;;
+                8000|8001|8002) service_name="Web Server" ;;
+                *) service_name="Unknown Service" ;;
+            esac
+            print_info "   Port $port ($service_name)"
+        done
+        echo ""
+    else
+        print_success "All application ports are free!"
+        echo ""
+    fi
+    
+    # Report database service status (these are expected to be running)
+    if [ ${#db_ports_in_use[@]} -gt 0 ]; then
+        print_info "Found ${#db_ports_in_use[@]} database services running (EXPECTED):"
+        for port in "${db_ports_in_use[@]}"; do
+            local service_name=""
+            case $port in
+                27017) service_name="MongoDB" ;;
+                6379) service_name="Redis" ;;
+                8001) service_name="ChromaDB" ;;
+                5672) service_name="RabbitMQ AMQP" ;;
+                15672) service_name="RabbitMQ Management" ;;
+                4040) service_name="ngrok Dashboard" ;;
+                *) service_name="Unknown Service" ;;
+            esac
+            print_info "   Port $port ($service_name) ✅"
+        done
+        echo ""
+    fi
+    
+    # Return the number of application ports in use (conflicts)
+    return ${#app_ports_in_use[@]}
+}
+
+# Function to clean up common SMS AI Service ports (simplified approach)
+cleanup_sms_ports() {
     echo ""
-    echo "🧹 Cleaning up ports..."
-    echo "======================"
+    print_status "Cleaning up SMS AI Service application ports..."
+    echo "====================================================="
     
     # Always check the target port
     kill_port $PORT
     
-    # Also check common SMS AI service ports to prevent conflicts
-    local common_ports=(1738 8000 8001 8002)
+    # Only check common APPLICATION ports, not database service ports
+    local app_ports=(1738 1739 8000 8001 8002)
     
-    for common_port in "${common_ports[@]}"; do
+    for app_port in "${app_ports[@]}"; do
         # Skip if it's the same as our target port (already checked)
-        if [ "$common_port" != "$PORT" ]; then
-            kill_port $common_port
+        if [ "$app_port" != "$PORT" ]; then
+            kill_port $app_port
         fi
     done
     
     echo ""
-    echo "🎯 Port cleanup completed. Ready to start on port $PORT"
+    print_success "SMS AI Service application port cleanup completed. Ready to start on port $PORT"
+    echo ""
+}
+
+# Function to clean up ALL ports used by SMS AI Service
+cleanup_ports() {
+    echo ""
+    print_status "Cleaning up ALL ports used by SMS AI Service..."
+    echo "====================================================="
+    
+    # Define ALL ports used by the SMS AI Service and its dependencies
+    # This includes the main app port, database ports, and ngrok dashboard
+    local all_service_ports=(
+        # Main application ports (configurable)
+        $PORT
+        1738  # Default dev port
+        1739  # QA/staging port
+        
+        # Database and service ports
+        27017 # MongoDB
+        6379  # Redis
+        8001  # ChromaDB (mapped from container port 8000)
+        5672  # RabbitMQ AMQP
+        15672 # RabbitMQ Management UI
+        
+        # ngrok dashboard
+        4040  # ngrok web interface
+        
+        # Additional common ports that might conflict
+        8000  # Common web server port
+        8002  # Alternative web server port
+    )
+    
+    # Remove duplicates and sort
+    local unique_ports=($(printf "%s\n" "${all_service_ports[@]}" | sort -u))
+    
+    print_info "Checking and cleaning up ${#unique_ports[@]} ports..."
+    
+    for port in "${unique_ports[@]}"; do
+        # Skip empty or invalid ports
+        if [[ -n "$port" ]] && [[ "$port" =~ ^[0-9]+$ ]]; then
+            kill_port $port
+        fi
+    done
+    
+    echo ""
+    print_success "Port cleanup completed. Ready to start on port $PORT"
     echo ""
 }
 
@@ -147,40 +322,16 @@ check_ngrok() {
     fi
 }
 
-# Function to check ngrok status
+# Function to check ngrok status (simplified)
 check_ngrok_status() {
-    if [ -f ".ngrok_status" ]; then
-        local status=$(cat .ngrok_status 2>/dev/null)
-        case "$status" in
-            "starting")
-                echo "🔄 ngrok is starting..."
-                return 0
-                ;;
-            "ready")
-                if [ -f ".ngrok_url" ]; then
-                    local url=$(cat .ngrok_url 2>/dev/null)
-                    echo "✅ ngrok is ready: $url"
-                    return 0
-                else
-                    echo "⚠️  ngrok status is ready but URL file missing"
-                    return 1
-                fi
-                ;;
-            "failed")
-                echo "❌ ngrok failed to start"
-                return 1
-                ;;
-            "stopped")
-                echo "🛑 ngrok is stopped"
-                return 1
-                ;;
-            *)
-                echo "❓ ngrok status unknown: $status"
-                return 1
-                ;;
-        esac
+    if [ -f ".ngrok_url" ]; then
+        local url=$(cat .ngrok_url 2>/dev/null)
+        echo "✅ ngrok is running: $url"
+        echo "🌐 ngrok dashboard: http://localhost:4040"
+        return 0
     else
-        echo "❓ ngrok status file not found"
+        echo "❌ ngrok is not running"
+        echo "💡 Start with --dev or --ngrok to enable ngrok tunnel"
         return 1
     fi
 }
@@ -203,6 +354,85 @@ show_webhook_urls() {
         echo "💡 Start with --dev or --ngrok to get live webhook URLs"
         return 1
     fi
+}
+
+# Function to show all accessible URLs and endpoints
+show_all_urls() {
+    echo ""
+    echo -e "${GREEN}🌐 All Accessible URLs & Endpoints${NC}"
+    echo ""
+    
+    print_info "🖥️  Main Interfaces:"
+    echo "  • SMS AI Service:          http://$HOST:$PORT"
+    echo "  • API Documentation:       http://$HOST:$PORT/docs"
+    echo "  • Interactive API:         http://$HOST:$PORT/redoc"
+    echo ""
+    
+    print_info "🏥 Health & Monitoring:"
+    echo "  • Health Check:            http://$HOST:$PORT/api/v1/health"
+    echo "  • Health Monitor UI:       http://$HOST:$PORT/api/v1/health-monitor"
+    echo "  • Setup Page:              http://$HOST:$PORT/api/v1/setup"
+    echo ""
+    
+    print_info "📱 SMS & Communication:"
+    echo "  • SMS Webhook (AT):        http://$HOST:$PORT/api/v1/webhooks/sms/at"
+    echo "  • SMS Webhook (Twilio):    http://$HOST:$PORT/api/v1/webhooks/sms/twilio"
+    echo "  • SMS Status:              http://$HOST:$PORT/api/v1/sms/status"
+    echo "  • Message History:         http://$HOST:$PORT/api/v1/sms/history"
+    echo ""
+    
+    print_info "🤖 AI & Memory:"
+    echo "  • AI Router Status:        http://$HOST:$PORT/api/v1/ai/router/status"
+    echo "  • Memory Manager:          http://$HOST:$PORT/api/v1/memory/status"
+    echo "  • Language Service:        http://$HOST:$PORT/api/v1/language/status"
+    echo "  • Cost Tracking:           http://$HOST:$PORT/api/v1/costs/tracking"
+    echo ""
+    
+    print_info "🔧 Admin & Management:"
+    echo "  • Admin Dashboard:         http://$HOST:$PORT/api/v1/admin/dashboard"
+    echo "  • RabbitMQ Management:     http://localhost:15672"
+    echo "  • Queue Statistics:        http://$HOST:$PORT/api/v1/admin/queue-stats"
+    echo "  • Rate Limits:             http://$HOST:$PORT/api/v1/admin/rate-limits"
+    echo "  • Service Status:          http://$HOST:$PORT/api/v1/admin/services"
+    echo ""
+    
+    print_info "💬 Real-time Communication:"
+    echo "  • WebSocket Endpoint:      ws://$HOST:$PORT/ws/{session_id}"
+    echo "  • Example:                 ws://$HOST:$PORT/ws/sms_session_123"
+    echo ""
+    
+    print_info "📁 File Operations:"
+    echo "  • File Upload:             POST http://$HOST:$PORT/api/v1/upload"
+    echo "  • Conversations:           http://$HOST:$PORT/api/v1/conversations/{session_id}"
+    echo ""
+    
+    print_info "🐰 External Services:"
+    echo "  • RabbitMQ Admin:          http://localhost:15672"
+    echo "    └── Username: admin"
+    echo "    └── Password: password123"
+    echo "  • ChromaDB:                http://localhost:8001"
+    echo "  • Redis:                   redis://localhost:6379"
+    echo "  • MongoDB:                 mongodb://localhost:27017"
+    echo ""
+    
+    if [[ "$USE_NGROK" == "true" ]] && [ -f ".webhook_url_at" ]; then
+        local at_url=$(cat .webhook_url_at 2>/dev/null)
+        local twilio_url=$(cat .webhook_url_twilio 2>/dev/null)
+        print_info "🌐 ngrok Tunnel URLs:"
+        echo "  • Public Service:        $at_url"
+        echo "  • SMS Webhook (AT):      $at_url"
+        echo "  • SMS Webhook (Twilio):  $twilio_url"
+        echo "  • ngrok Dashboard:       http://localhost:4040"
+        echo ""
+    fi
+    
+    print_warning "💡 Tips:"
+    echo "  • Use the API Documentation (http://$HOST:$PORT/docs) to test endpoints"
+    echo "  • WebSocket requires a session_id parameter in the URL"
+    echo "  • All POST endpoints expect JSON payloads"
+    echo "  • Check service status with: ./start.sh --status"
+    echo "  • Monitor costs with: ./start.sh --costs"
+    echo ""
 }
 
 # Function to install ngrok
@@ -253,26 +483,23 @@ start_ngrok() {
     rm -f .ngrok_url .webhook_url_at .webhook_url_twilio .ngrok_status .ngrok_pid
     sleep 2
     
-    # Create status file to indicate ngrok is starting
-    echo "starting" > .ngrok_status
-    
     # Start ngrok in a new terminal window
     echo "⏳ Starting ngrok in new terminal window..."
     
     case "$(uname -s)" in
         Darwin*)
-            # macOS - use Terminal.app with enhanced status tracking
+            # macOS - use Terminal.app with simplified approach (like copy script)
             if [ -n "$subdomain_arg" ]; then
-                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && echo 'starting' > .ngrok_status && ngrok http $port $subdomain_arg & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status\""
+                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && ngrok http $port $subdomain_arg\""
             else
-                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && echo 'starting' > .ngrok_status && ngrok http $port & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status\""
+                osascript -e "tell application \"Terminal\" to do script \"echo '🌐 Starting ngrok tunnel for SMS AI Service (Port: $port)' && echo 'Keep this terminal open while using the app' && echo '' && ngrok http $port\""
             fi
             ;;
         Linux*)
-            # Linux - try different terminal emulators with enhanced status tracking
-            local ngrok_cmd="echo 'starting' > .ngrok_status && ngrok http $port & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status"
+            # Linux - try different terminal emulators with simplified approach
+            local ngrok_cmd="ngrok http $port"
             if [ -n "$subdomain_arg" ]; then
-                ngrok_cmd="echo 'starting' > .ngrok_status && ngrok http $port $subdomain_arg & NGROK_PID=\\\$! && echo \\\$NGROK_PID > .ngrok_pid && wait \\\$NGROK_PID && echo 'ngrok stopped' > .ngrok_status"
+                ngrok_cmd="$ngrok_cmd $subdomain_arg"
             fi
             
             if command -v gnome-terminal &> /dev/null; then
@@ -284,13 +511,11 @@ start_ngrok() {
             else
                 echo "⚠️  No suitable terminal emulator found. Starting ngrok in background..."
                 ngrok http $port $subdomain_arg &
-                echo $! > .ngrok_pid
             fi
             ;;
         *)
             echo "⚠️  Unsupported OS for new terminal. Starting ngrok in background..."
             ngrok http $port $subdomain_arg &
-            echo $! > .ngrok_pid
             ;;
     esac
     
@@ -298,24 +523,13 @@ start_ngrok() {
     echo "   Waiting for ngrok to establish tunnel..."
     sleep 8
     
-    # Enhanced tunnel establishment checking with status tracking
+    # Simplified tunnel establishment checking (like copy script)
     local ngrok_url
     local api_response
-    local tunnel_ready=false
     echo "   Checking ngrok API for tunnel URL..."
     
-    # Wait for the tunnel to be established by checking the API
-    for i in {1..30}; do
-        # Check if ngrok process is still running
-        if [ -f ".ngrok_pid" ]; then
-            local ngrok_pid=$(cat .ngrok_pid 2>/dev/null)
-            if [ -n "$ngrok_pid" ] && ! kill -0 $ngrok_pid 2>/dev/null; then
-                echo "❌ ngrok process died unexpectedly"
-                echo "failed" > .ngrok_status
-                return 1
-            fi
-        fi
-        
+    # Wait for the tunnel to be established by checking the API (reduced to 20 attempts like copy script)
+    for i in {1..20}; do
         api_response=$(curl -s http://localhost:4040/api/tunnels 2>/dev/null)
         if [ $? -eq 0 ] && [ -n "$api_response" ]; then
             # Try different methods to extract URL
@@ -328,17 +542,15 @@ start_ngrok() {
             fi
             
             if [ -n "$ngrok_url" ] && [ "$ngrok_url" != "null" ]; then
-                tunnel_ready=true
                 break
             fi
         fi
         
-        echo "   Attempt $i/30: Waiting for tunnel..."
+        echo "   Attempt $i/20: Waiting for tunnel..."
         sleep 2
     done
     
-    if [ "$tunnel_ready" = "true" ]; then
-        echo "ready" > .ngrok_status
+    if [ -n "$ngrok_url" ] && [ "$ngrok_url" != "null" ]; then
         echo "✅ ngrok tunnel established!"
         echo "📡 Public URL: $ngrok_url"
         echo "📞 SMS Webhook URLs:"
@@ -356,7 +568,6 @@ start_ngrok() {
         
         return 0
     else
-        echo "failed" > .ngrok_status
         echo "❌ Could not retrieve ngrok URL automatically"
         echo ""
         echo "🌐 Please check the ngrok terminal window or dashboard at:"
@@ -427,38 +638,42 @@ wait_for_services() {
 # Function to check all services status
 check_all_services() {
     echo ""
-    echo "🔍 Checking service status..."
+    print_status "Checking service status..."
     local all_services_ready=true
     
     if check_service "MongoDB" 27017; then
-        true
+        print_success "MongoDB is running on port 27017"
     else
+        print_error "MongoDB is not running on port 27017"
         all_services_ready=false
     fi
     
     if check_service "Redis" 6379; then
-        true
+        print_success "Redis is running on port 6379"
     else
+        print_error "Redis is not running on port 6379"
         all_services_ready=false
     fi
     
     if check_service "ChromaDB" 8001; then
-        true
+        print_success "ChromaDB is running on port 8001"
     else
+        print_error "ChromaDB is not running on port 8001"
         all_services_ready=false
     fi
     
     if check_service "RabbitMQ" 5672; then
-        true
+        print_success "RabbitMQ is running on port 5672"
     else
+        print_error "RabbitMQ is not running on port 5672"
         all_services_ready=false
     fi
     
     echo ""
     if [ "$all_services_ready" = true ]; then
-        echo "✅ All database services are running successfully!"
+        print_success "All database services are running successfully!"
     else
-        echo "⚠️  Some services may still be starting up. Please wait a moment."
+        print_warning "Some services may still be starting up. Please wait a moment."
     fi
     
     return $([[ "$all_services_ready" == "true" ]] && echo 0 || echo 1)
@@ -581,16 +796,8 @@ start_database_services() {
     echo "🗄️  Starting database services..."
     echo "=================================="
     
-    # Check if Docker is available
-    if ! command -v docker &> /dev/null; then
-        echo "❌ Docker not found. Please install Docker first."
-        echo "   Run ./setup.sh to install Docker automatically"
-        return 1
-    fi
-    
-    # Check if Docker is running
-    if ! docker info >/dev/null 2>&1; then
-        echo "❌ Docker is not running. Please start Docker first."
+    # Check and start Docker if needed
+    if ! check_and_start_docker; then
         return 1
     fi
     
@@ -644,39 +851,78 @@ stop_database_services() {
 stop_ngrok() {
     echo "🛑 Stopping ngrok tunnel..."
     
-    # Check if we have a PID file and kill the process gracefully
-    if [ -f ".ngrok_pid" ]; then
-        local ngrok_pid=$(cat .ngrok_pid 2>/dev/null)
-        if [ -n "$ngrok_pid" ] && kill -0 $ngrok_pid 2>/dev/null; then
-            echo "   Sending SIGTERM to ngrok process $ngrok_pid..."
-            kill -TERM $ngrok_pid
-            
-            # Wait for graceful shutdown
-            for i in {1..5}; do
-                if ! kill -0 $ngrok_pid 2>/dev/null; then
-                    echo "   ngrok process stopped gracefully"
-                    break
-                fi
-                sleep 1
-            done
-            
-            # Force kill if still running
-            if kill -0 $ngrok_pid 2>/dev/null; then
-                echo "   Force killing ngrok process..."
-                kill -KILL $ngrok_pid
-            fi
-        fi
-    fi
-    
-    # Kill any remaining ngrok processes
+    # Kill any ngrok processes (simple approach like copy script)
     pkill -f ngrok || true
     
-    # Update status and clean up files
-    echo "stopped" > .ngrok_status
-    rm -f .ngrok_url .webhook_url_at .webhook_url_twilio .ngrok_pid
+    # Clean up files (simplified)
+    rm -f .ngrok_url .webhook_url_at .webhook_url_twilio .ngrok_status .ngrok_pid
     
     echo "✅ ngrok tunnel stopped"
     echo "💡 You can close the ngrok terminal window now"
+}
+
+# Function to start Docker automatically (macOS only)
+start_docker_macos() {
+    echo "🐳 Starting Docker Desktop..."
+    
+    # Try to start Docker Desktop
+    if command -v open &> /dev/null; then
+        open -a Docker
+        echo "   Docker Desktop is starting..."
+        
+        # Wait for Docker to be ready
+        echo "   Waiting for Docker to be ready..."
+        for i in {1..30}; do
+            if docker info >/dev/null 2>&1; then
+                echo "✅ Docker is now running!"
+                return 0
+            fi
+            echo "   Attempt $i/30: Waiting for Docker..."
+            sleep 2
+        done
+        
+        echo "❌ Docker failed to start within 60 seconds"
+        echo "   Please start Docker Desktop manually and try again"
+        return 1
+    else
+        echo "❌ Cannot start Docker automatically"
+        echo "   Please start Docker Desktop manually"
+        return 1
+    fi
+}
+
+# Function to check and start Docker if needed
+check_and_start_docker() {
+    # Check if Docker is available
+    if ! command -v docker &> /dev/null; then
+        echo "❌ Docker not found. Please install Docker first."
+        echo "   Run ./setup.sh to install Docker automatically"
+        return 1
+    fi
+    
+    # Check if Docker is running
+    if ! docker info >/dev/null 2>&1; then
+        echo "❌ Docker is not running."
+        
+        # Try to start Docker automatically on macOS
+        if [[ "$(uname -s)" == "Darwin"* ]]; then
+            echo "🔄 Attempting to start Docker automatically..."
+            if start_docker_macos; then
+                return 0
+            else
+                echo "❌ Failed to start Docker automatically"
+                echo "   Please start Docker Desktop manually and try again"
+                return 1
+            fi
+        else
+            echo "❌ Docker is not running. Please start Docker first."
+            echo "   On macOS: Start Docker Desktop"
+            echo "   On Linux: sudo systemctl start docker"
+            return 1
+        fi
+    fi
+    
+    return 0
 }
 
 # Parse command line arguments
@@ -734,6 +980,66 @@ while [[ $# -gt 0 ]]; do
             show_webhook_urls
             exit 0
             ;;
+        --urls)
+            show_all_urls
+            exit 0
+            ;;
+        --ports)
+            if command -v lsof &> /dev/null; then
+                check_service_ports_status
+            else
+                print_error "lsof not found. Cannot check port status."
+                print_info "Install lsof: brew install lsof (on macOS)"
+            fi
+            exit 0
+            ;;
+        --simple-cleanup)
+            if command -v lsof &> /dev/null; then
+                cleanup_sms_ports
+            else
+                print_error "lsof not found. Cannot perform port cleanup."
+                print_info "Install lsof: brew install lsof (on macOS)"
+            fi
+            exit 0
+            ;;
+        --emergency-cleanup)
+            if command -v lsof &> /dev/null; then
+                print_warning "EMERGENCY CLEANUP: Force killing all processes on common ports..."
+                cleanup_ports
+                print_warning "Additional emergency cleanup..."
+                # Kill any Python processes
+                python_pids=$(ps aux | grep python | grep -E "(uvicorn|fastapi|main\.py)" | grep -v grep | awk '{print $2}' || true)
+                if [ -n "$python_pids" ]; then
+                    print_info "Killing Python processes: $python_pids"
+                    for pid in $python_pids; do
+                        kill -KILL $pid 2>/dev/null || true
+                    done
+                fi
+                # Kill any Node.js processes
+                node_pids=$(ps aux | grep node | grep -v grep | awk '{print $2}' || true)
+                if [ -n "$node_pids" ]; then
+                    print_info "Killing Node.js processes: $node_pids"
+                    for pid in $node_pids; do
+                        kill -KILL $pid 2>/dev/null || true
+                    done
+                fi
+                print_success "Emergency cleanup completed!"
+            else
+                print_error "lsof not found. Cannot perform emergency cleanup."
+                print_info "Install lsof: brew install lsof (on macOS)"
+            fi
+            exit 0
+            ;;
+        --start-docker)
+            echo "🐳 Starting Docker..."
+            if check_and_start_docker; then
+                print_success "Docker is now running!"
+            else
+                print_error "Failed to start Docker"
+                exit 1
+            fi
+            exit 0
+            ;;
         --services-only)
             echo "🚀 Starting database services only..."
             start_database_services
@@ -765,6 +1071,11 @@ while [[ $# -gt 0 ]]; do
             echo "  --subdomain NAME   Use specific ngrok subdomain (requires paid plan)"
             echo "  --status           Check ngrok tunnel status and exit"
             echo "  --webhooks         Show SMS webhook URLs and exit"
+            echo "  --urls             Show all accessible URLs and endpoints"
+            echo "  --ports            Check status of all service ports and exit"
+            echo "  --simple-cleanup   Clean up common SMS AI Service ports only"
+            echo "  --emergency-cleanup Emergency cleanup of all ports"
+            echo "  --start-docker     Start Docker manually (macOS only)"
             echo ""
             echo "Service Management:"
             echo "  --services-only    Start database services only (no app)"
@@ -782,6 +1093,11 @@ while [[ $# -gt 0 ]]; do
             echo "  $0 --stop-services          # Stop all database services"
             echo "  $0 --status                 # Check ngrok status"
             echo "  $0 --webhooks               # Show webhook URLs"
+            echo "  $0 --urls                   # Show all accessible URLs and endpoints"
+            echo "  $0 --ports                  # Check port status"
+            echo "  $0 --simple-cleanup         # Clean up common ports only"
+            echo "  $0 --emergency-cleanup      # Emergency cleanup of all ports"
+            echo "  $0 --start-docker           # Start Docker manually"
             exit 0
             ;;
         *)
@@ -812,32 +1128,67 @@ echo
 
 # Check if lsof is available for port checking
 if ! command -v lsof &> /dev/null; then
-    echo "⚠️  lsof not found. Skipping port cleanup."
-    echo "   Install lsof to enable automatic port cleanup: brew install lsof (on macOS)"
+    print_warning "lsof not found. Skipping port cleanup."
+    print_info "Install lsof to enable automatic port cleanup: brew install lsof (on macOS)"
 else
-    # Clean up ports before starting
-    cleanup_ports
+    # Always check current port status first
+    print_status "Checking port status before startup..."
+    check_service_ports_status || true  # Don't exit on port conflicts
+    
+    # Always attempt to clean up the target port and common ports
+    print_status "Ensuring target port $PORT is free..."
+    cleanup_sms_ports
+    
+    # If we're in development mode, also check for any lingering processes
+    if [[ "$ENVIRONMENT" == "dev" ]]; then
+        print_info "Development mode: Additional cleanup for common development ports..."
+        # Kill any Python processes that might be using our port
+        python_pids=$(ps aux | grep python | grep -E "(uvicorn|fastapi|main\.py)" | grep -v grep | awk '{print $2}' || true)
+        if [ -n "$python_pids" ]; then
+            print_warning "Found Python web server processes: $python_pids"
+            for pid in $python_pids; do
+                if kill -KILL $pid 2>/dev/null; then
+                    print_info "   Killed Python process $pid"
+                fi
+            done
+            sleep 1
+        fi
+        # Kill any Node.js processes that might be using the port
+        node_pids=$(ps aux | grep node | grep -v grep | awk '{print $2}' || true)
+        if [ -n "$node_pids" ]; then
+            print_warning "Found Node.js processes: $node_pids"
+            for pid in $node_pids; do
+                if kill -KILL $pid 2>/dev/null; then
+                    print_info "   Killed Node.js process $pid"
+                fi
+            done
+            sleep 1
+        fi
+        echo ""
+    fi
+    
+    echo ""
 fi
 
 # Check if Python is available
 if ! command -v python3 &> /dev/null; then
-    echo "❌ Python 3 is required but not installed."
-    echo "   Please run ./setup.sh first to install all dependencies."
+    print_error "Python 3 is required but not installed."
+    print_info "Please run ./setup.sh first to install all dependencies."
     exit 1
 fi
 
 # Run setup if virtual environment doesn't exist
 if [ ! -d "venv" ]; then
-    echo "🔧 First time setup - running setup script..."
+    print_status "First time setup - running setup script..."
     ./setup.sh
     
     if [ $? -ne 0 ]; then
-        echo "❌ Setup failed. Please check the errors above."
+        print_error "Setup failed. Please check the errors above."
         exit 1
     fi
     
     echo ""
-    echo "✅ Setup completed successfully!"
+    print_success "Setup completed successfully!"
     echo ""
 fi
 
@@ -898,12 +1249,12 @@ fi
 # Start database services unless explicitly skipped
 if [[ "$SKIP_SERVICES" != "true" ]]; then
     echo ""
-    echo "🗄️  Checking and starting database services..."
+    print_status "Checking and starting database services..."
     echo "==============================================="
     
     # Check if services are already running
     services_running=true
-    echo "🔍 Checking if services are already running..."
+    print_info "Checking if services are already running..."
     
     if ! check_service "MongoDB" 27017 >/dev/null 2>&1; then
         services_running=false
@@ -919,25 +1270,25 @@ if [[ "$SKIP_SERVICES" != "true" ]]; then
     fi
     
     if [ "$services_running" = true ]; then
-        echo "✅ All database services are already running!"
+        print_success "All database services are already running!"
         echo ""
-        echo "🌐 Service dashboards:"
+        print_info "Service dashboards:"
         echo "   📊 RabbitMQ Management: http://localhost:15672 (admin/password123)"
         echo "   🔍 ChromaDB: http://localhost:8001"
         echo ""
     else
-        echo "🚀 Starting missing database services..."
+        print_status "Starting missing database services..."
         if start_database_services; then
-            echo "✅ Database services started successfully!"
+            print_success "Database services started successfully!"
         else
-            echo "⚠️  Some services may still be starting. The application will attempt to connect anyway."
-            echo "   If you see connection errors, please wait a moment for services to fully start."
+            print_warning "Some services may still be starting. The application will attempt to connect anyway."
+            print_info "If you see connection errors, please wait a moment for services to fully start."
         fi
     fi
 else
     echo ""
-    echo "⏭️  Skipping database service startup (--no-services flag used)"
-    echo "   Make sure MongoDB, Redis, ChromaDB, and RabbitMQ are running manually"
+    print_info "Skipping database service startup (--no-services flag used)"
+    print_warning "Make sure MongoDB, Redis, ChromaDB, and RabbitMQ are running manually"
     echo ""
 fi
 
@@ -962,28 +1313,50 @@ if [[ "$USE_NGROK" == "true" ]]; then
 fi
 
 echo ""
-echo "🚀 Starting SMS-Based AI Chat Service..."
+print_status "Starting SMS-Based AI Chat Service..."
 echo ""
-echo "The application will be available at:"
+print_info "The application will be available at:"
 echo "   http://$HOST:$PORT"
 echo ""
 
 if [[ "$USE_NGROK" == "true" ]] && [ -f ".webhook_url_at" ]; then
     WEBHOOK_URL_AT=$(cat .webhook_url_at)
     WEBHOOK_URL_TWILIO=$(cat .webhook_url_twilio)
-    echo "📞 SMS Webhook URLs (ngrok tunnel):"
+    print_info "SMS Webhook URLs (ngrok tunnel):"
     echo "   Africa's Talking: $WEBHOOK_URL_AT"
     echo "   Twilio: $WEBHOOK_URL_TWILIO"
     echo ""
-    echo "🌐 ngrok dashboard: http://localhost:4040"
+    print_info "ngrok dashboard: http://localhost:4040"
 else
-    echo "📞 SMS Webhook URLs for production:"
+    print_info "SMS Webhook URLs for production:"
     echo "   Africa's Talking: https://your-domain.com/api/v1/webhooks/sms/at"
     echo "   Twilio: https://your-domain.com/api/v1/webhooks/sms/twilio"
 fi
 echo ""
-echo "Press Ctrl+C to stop the server"
+print_info "Press Ctrl+C to stop the server"
+print_info "Use './start.sh --urls' to see all available endpoints"
 echo ""
+
+# Final check to ensure target port is free
+if command -v lsof &> /dev/null; then
+    if check_port $PORT; then
+        print_error "Port $PORT is still in use! Attempting emergency cleanup..."
+        kill_port $PORT
+        sleep 2
+        
+        # Final verification
+        if check_port $PORT; then
+            print_error "Port $PORT is still occupied. Please manually kill processes or use a different port."
+            print_info "Try: lsof -i :$PORT"
+            print_info "Or use: ./start.sh --simple-cleanup"
+            exit 1
+        else
+            print_success "Port $PORT is now free. Proceeding with startup..."
+        fi
+    else
+        print_success "Port $PORT is confirmed free. Starting application..."
+    fi
+fi
 
 # Activate virtual environment
 source venv/bin/activate
@@ -1005,21 +1378,22 @@ APP_EXIT_CODE=$?
 
 if [ $APP_EXIT_CODE -ne 0 ]; then
     echo ""
-    echo "❌ Application failed to start (exit code: $APP_EXIT_CODE)"
+    print_error "Application failed to start (exit code: $APP_EXIT_CODE)"
     
     # Check if it's a port conflict
     if lsof -Pi :$PORT -sTCP:LISTEN >/dev/null 2>&1; then
-        echo "🔍 Port $PORT is still in use. Attempting additional cleanup..."
+        print_warning "Port $PORT is still in use. Attempting additional cleanup..."
         kill_port $PORT
         echo ""
-        echo "🔄 Retrying application startup..."
+        print_status "Retrying application startup..."
         if [[ "$ENVIRONMENT" == "prod" ]]; then
             exec uvicorn app.main:app --host $HOST --port $PORT --workers $WORKERS
         else
             exec uvicorn app.main:app --host $HOST --port $PORT --reload
         fi
     else
-        echo "💡 Check the error messages above for troubleshooting"
+        print_info "Check the error messages above for troubleshooting"
+        print_info "Use './start.sh --status' to check service status"
         exit $APP_EXIT_CODE
     fi
 fi

@@ -82,10 +82,11 @@ class BaseModelWithId(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: Optional[datetime] = None
     
-    class Config:
-        allow_population_by_field_name = True
-        arbitrary_types_allowed = True
-        json_encoders = {ObjectId: str}
+    model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {ObjectId: str}
+    }
 
     def dict(self, **kwargs):
         """Override dict to handle ObjectId serialization."""
@@ -122,8 +123,8 @@ class User(BaseModelWithId):
             raise ValueError("Phone number must be at least 10 digits")
         return f"+{clean_number}"
     
-    class Config:
-        schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "phone_number": "+254712345678",
                 "name": "John Farmer",
@@ -133,6 +134,7 @@ class User(BaseModelWithId):
                 "credits_balance": 10.50
             }
         }
+    }
 
 
 class SMSMessage(BaseModelWithId):
@@ -169,8 +171,8 @@ class SMSMessage(BaseModelWithId):
             raise ValueError("Message too long for SMS")
         return v
     
-    class Config:
-        schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "phone_number": "+254712345678",
                 "message_content": "Maize price in Nairobi?",
@@ -179,6 +181,7 @@ class SMSMessage(BaseModelWithId):
                 "status": "delivered"
             }
         }
+    }
 
 
 class AIQuery(BaseModelWithId):
@@ -210,8 +213,8 @@ class AIQuery(BaseModelWithId):
     session_id: str = Field(..., description="Session ID")
     context_used: Dict[str, Any] = Field(default_factory=dict, description="Context data used")
     
-    class Config:
-        schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "original_query": "Bei ya mahindi Nairobi?",
                 "detected_language": "sw",
@@ -221,6 +224,7 @@ class AIQuery(BaseModelWithId):
                 "response_time_ms": 850.5
             }
         }
+    }
 
 
 class MemoryEntry(BaseModelWithId):
@@ -240,8 +244,8 @@ class MemoryEntry(BaseModelWithId):
     related_queries: List[PyObjectId] = Field(default_factory=list, description="Related query IDs")
     tags: List[str] = Field(default_factory=list, description="Memory tags")
     
-    class Config:
-        schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "memory_type": "episodic",
                 "content": {
@@ -253,6 +257,7 @@ class MemoryEntry(BaseModelWithId):
                 "tags": ["farming", "maize", "disease"]
             }
         }
+    }
 
 
 class Payment(BaseModelWithId):
@@ -288,8 +293,8 @@ class Payment(BaseModelWithId):
             raise ValueError("Amount must be positive")
         return round(v, 2)
     
-    class Config:
-        schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "amount": 100.0,
                 "currency": "KES",
@@ -298,6 +303,7 @@ class Payment(BaseModelWithId):
                 "status": "completed"
             }
         }
+    }
 
 
 class SessionData(BaseModel):
@@ -321,8 +327,8 @@ class SessionData(BaseModel):
     started_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_activity: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     
-    class Config:
-        schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "user_id": "507f1f77bcf86cd799439011",
                 "phone_number": "+254712345678",
@@ -332,6 +338,7 @@ class SessionData(BaseModel):
                 "query_count": 2
             }
         }
+    }
 
 
 # API Response models
