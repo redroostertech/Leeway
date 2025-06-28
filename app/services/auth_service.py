@@ -15,15 +15,17 @@ import os
 from ..core.config import settings
 from ..core.logging import logger, log_error
 from ..models.base import BaseModelWithId, Field, PyObjectId
-from ..models.admin import AdminUser, UserRole, JWTPayload
+from ..models.admin import AdminUser, AdminRole
 from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel
 
 
 class UserRole(str, Enum):
     """User roles for access control."""
-    ADMIN = "admin"
-    OPERATOR = "operator"
     VIEWER = "viewer"
+    OPERATOR = "operator"
+    ADMIN = "admin"
+    SUPER_ADMIN = "super_admin"
 
 
 class AdminUser(BaseModelWithId):
@@ -56,7 +58,7 @@ class AdminUser(BaseModelWithId):
     }
 
 
-class JWTPayload(BaseModelWithId):
+class JWTPayload(BaseModel):
     """JWT token payload model."""
     
     user_id: str = Field(..., description="User ID")
@@ -66,6 +68,20 @@ class JWTPayload(BaseModelWithId):
     exp: datetime = Field(..., description="Expiration time")
     iat: datetime = Field(..., description="Issued at time")
     jti: str = Field(..., description="JWT ID")
+    
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "user_id": "507f1f77bcf86cd799439011",
+                "username": "admin",
+                "role": "admin",
+                "token_version": 1,
+                "exp": "2024-01-01T12:00:00Z",
+                "iat": "2024-01-01T11:00:00Z",
+                "jti": "unique_token_id"
+            }
+        }
+    }
 
 
 class AuthService:

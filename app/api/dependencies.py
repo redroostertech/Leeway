@@ -5,14 +5,15 @@ Provides common dependencies for authentication, rate limiting, and validation.
 
 import asyncio
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Callable
 from fastapi import HTTPException, Depends, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, OAuth2PasswordBearer
 import redis.asyncio as redis
+import jwt
 
 from ..core.config import settings
 from ..core.logging import logger, log_error
-from ..services.auth_service import auth_service, AdminUser, UserRole
+from ..services.auth_service import auth_service, AdminUser, UserRole, JWTPayload
 
 
 # Security scheme

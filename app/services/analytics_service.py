@@ -315,101 +315,72 @@ class AnalyticsService:
             log_error(e, {"operation": "create_analytics_indexes"})
     
     def _initialize_retention_policies(self) -> Dict[str, DataRetentionPolicy]:
-        """Initialize data retention policies for GDPR compliance."""
+        """Initialize data retention policies for different data types."""
         return {
             "user_activity": DataRetentionPolicy(
                 data_type="user_activity",
-                retention_days=90,  # 3 months for user behavior analysis
-                anonymization_days=30,  # Anonymize after 30 days
-                deletion_days=90,
-                classification=DataClassification.PSEUDONYMIZED,
-                legal_basis="legitimate_interest",
-                description="User interaction data for service improvement"
-            ),
-            "user_profiles": DataRetentionPolicy(
-                data_type="user_profiles", 
-                retention_days=180,  # 6 months for user profiles
-                anonymization_days=90,
-                deletion_days=180,
-                classification=DataClassification.PSEUDONYMIZED,
-                legal_basis="legitimate_interest",
-                description="User behavior profiles for personalization"
-            ),
-            "system_analytics": DataRetentionPolicy(
-                data_type="system_analytics",
-                retention_days=365,  # 1 year for system analytics
-                anonymization_days=180,
-                deletion_days=365,
                 classification=DataClassification.ANONYMIZED,
-                legal_basis="legitimate_interest",
-                description="System performance and usage analytics"
-            ),
-            "audit_logs": DataRetentionPolicy(
-                data_type="audit_logs",
-                retention_days=730,  # 2 years for audit compliance
-                anonymization_days=365,
-                deletion_days=730,
-                classification=DataClassification.ANONYMIZED,
-                legal_basis="legal_obligation",
-                description="Security and compliance audit logs"
-            ),
-            "consent_records": DataRetentionPolicy(
-                data_type="consent_records",
-                retention_days=2555,  # 7 years for legal compliance
-                anonymization_days=1825,  # 5 years
-                deletion_days=2555,
-                classification=DataClassification.PERSONAL,
-                legal_basis="consent",
-                description="User consent and preference records"
-            ),
-            "sms_messages": DataRetentionPolicy(
-                data_type="sms_messages",
-                retention_days=90,  # 3 months for message history
-                anonymization_days=30,
-                deletion_days=90,
-                classification=DataClassification.PERSONAL,
-                legal_basis="legitimate_interest",
-                description="SMS message content and metadata"
-            ),
-            "cost_events": DataRetentionPolicy(
-                data_type="cost_events",
-                retention_days=365,  # 1 year for financial records
-                anonymization_days=180,
-                deletion_days=365,
-                classification=DataClassification.PSEUDONYMIZED,
-                legal_basis="legitimate_interest",
-                description="Cost tracking and billing events"
-            ),
-            "user_activity": DataRetentionPolicy(
-                data_type="user_activity",
-                classification=DataClassification.ANONYMIZED,
-                retention_period_days=90,  # 3 months
+                retention_period_days=90,
                 auto_delete=True,
+                archive_before_delete=False,
+                gdpr_compliant=True,
+                hipaa_compliant=False,
+                encryption_required=True,
                 anonymization_required=True,
-                gdpr_compliant=True
+                pseudonymization_required=False,
+                consent_required=False
             ),
-            "user_profiles": DataRetentionPolicy(
-                data_type="user_profiles",
+            "user_behavior": DataRetentionPolicy(
+                data_type="user_behavior",
                 classification=DataClassification.ANONYMIZED,
-                retention_period_days=365,  # 1 year
+                retention_period_days=365,
                 auto_delete=True,
+                archive_before_delete=True,
+                gdpr_compliant=True,
+                hipaa_compliant=False,
+                encryption_required=True,
                 anonymization_required=True,
-                gdpr_compliant=True
+                pseudonymization_required=False,
+                consent_required=False
             ),
             "system_analytics": DataRetentionPolicy(
                 data_type="system_analytics",
                 classification=DataClassification.PUBLIC,
-                retention_period_days=2555,  # 7 years
-                auto_delete=False,
-                gdpr_compliant=True
-            ),
-            "audit_logs": DataRetentionPolicy(
-                data_type="audit_logs",
-                classification=DataClassification.SENSITIVE,
-                retention_period_days=2555,  # 7 years
-                auto_delete=False,
+                retention_period_days=2555,  # 7 years for compliance
+                auto_delete=True,
+                archive_before_delete=True,
                 gdpr_compliant=True,
-                hipaa_compliant=True
+                hipaa_compliant=False,
+                encryption_required=True,
+                anonymization_required=False,
+                pseudonymization_required=False,
+                consent_required=False
+            ),
+            "privacy_audit": DataRetentionPolicy(
+                data_type="privacy_audit",
+                classification=DataClassification.SENSITIVE,
+                retention_period_days=2555,  # 7 years for compliance
+                auto_delete=False,
+                archive_before_delete=True,
+                gdpr_compliant=True,
+                hipaa_compliant=False,
+                encryption_required=True,
+                anonymization_required=False,
+                pseudonymization_required=False,
+                consent_required=False
+            ),
+            "cost_events": DataRetentionPolicy(
+                data_type="cost_events",
+                classification=DataClassification.SENSITIVE,
+                retention_period_days=1095,  # 3 years for financial records
+                auto_delete=True,
+                archive_before_delete=True,
+                gdpr_compliant=True,
+                hipaa_compliant=False,
+                encryption_required=True,
+                anonymization_required=False,
+                pseudonymization_required=False,
+                consent_required=False
             )
         }
     
