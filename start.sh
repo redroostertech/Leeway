@@ -12,6 +12,9 @@ cleanup() {
         echo "🛑 Shutting down..."
         stop_ngrok
     fi
+    
+    # Note: We don't auto-stop database services on exit since they may be used by other processes
+    # Users can manually run: ./start.sh --stop-services
 }
 
 # Set trap to call cleanup function on script exit
@@ -24,6 +27,7 @@ HOST="127.0.0.1"
 WORKERS=1
 USE_NGROK=false
 NGROK_SUBDOMAIN=""
+SKIP_SERVICES=false
 
 # Function to check if a port is in use
 check_port() {
@@ -382,6 +386,260 @@ start_ngrok() {
     fi
 }
 
+# Function to check if a service is running
+check_service() {
+    local service_name=$1
+    local port=$2
+    
+    if nc -z localhost $port 2>/dev/null; then
+        echo "✅ $service_name is running on port $port"
+        return 0
+    else
+        echo "❌ $service_name is not running on port $port"
+        return 1
+    fi
+}
+
+# Function to detect docker-compose command
+detect_compose_command() {
+    if command -v docker-compose &> /dev/null; then
+        echo "docker-compose"
+    elif command -v docker &> /dev/null && docker compose version &> /dev/null; then
+        echo "docker compose"
+    else
+        echo ""
+    fi
+}
+
+# Function to start services with docker-compose
+start_compose_services() {
+    local compose_cmd="$1"
+    echo "🚀 Starting services with: $compose_cmd up -d"
+    $compose_cmd up -d mongodb redis chromadb rabbitmq
+}
+
+# Function to wait for services to start
+wait_for_services() {
+    echo "⏳ Waiting for services to start..."
+    sleep 8
+}
+
+# Function to check all services status
+check_all_services() {
+    echo ""
+    echo "🔍 Checking service status..."
+    local all_services_ready=true
+    
+    if check_service "MongoDB" 27017; then
+        true
+    else
+        all_services_ready=false
+    fi
+    
+    if check_service "Redis" 6379; then
+        true
+    else
+        all_services_ready=false
+    fi
+    
+    if check_service "ChromaDB" 8001; then
+        true
+    else
+        all_services_ready=false
+    fi
+    
+    if check_service "RabbitMQ" 5672; then
+        true
+    else
+        all_services_ready=false
+    fi
+    
+    echo ""
+    if [ "$all_services_ready" = true ]; then
+        echo "✅ All database services are running successfully!"
+    else
+        echo "⚠️  Some services may still be starting up. Please wait a moment."
+    fi
+    
+    return $([[ "$all_services_ready" == "true" ]] && echo 0 || echo 1)
+}
+
+# Function to display service dashboards
+show_service_dashboards() {
+    echo ""
+    echo "🌐 Service dashboards:"
+    echo "   📊 RabbitMQ Management: http://localhost:15672 (admin/password123)"
+    echo "   🔍 ChromaDB: http://localhost:8001"
+    echo ""
+}
+
+# Function to start Docker containers using docker-compose
+start_docker() {
+    echo "📋 Using docker-compose to start services..."
+    
+    local compose_cmd=$(detect_compose_command)
+    if [ -z "$compose_cmd" ]; then
+        echo "❌ docker-compose not found. Falling back to individual containers..."
+        return 1
+    fi
+    
+    start_compose_services "$compose_cmd"
+    wait_for_services
+    check_all_services
+    show_service_dashboards
+    
+    return 0
+}
+
+# Function to start MongoDB container
+start_mongodb_container() {
+    if ! check_service "MongoDB" 27017 >/dev/null 2>&1; then
+        echo "🍃 Starting MongoDB..."
+        docker run -d \
+            --name sms-ai-mongo \
+            --restart unless-stopped \
+            -p 27017:27017 \
+            -e MONGO_INITDB_ROOT_USERNAME=admin \
+            -e MONGO_INITDB_ROOT_PASSWORD=password123 \
+            -e MONGO_INITDB_DATABASE=sms_ai_service \
+            -v sms_ai_mongodb_data:/data/db \
+            mongo:7 || echo "⚠️  MongoDB container may already exist"
+    fi
+}
+
+# Function to start Redis container
+start_redis_container() {
+    if ! check_service "Redis" 6379 >/dev/null 2>&1; then
+        echo "🔴 Starting Redis..."
+        docker run -d \
+            --name sms-ai-redis \
+            --restart unless-stopped \
+            -p 6379:6379 \
+            -v sms_ai_redis_data:/data \
+            redis:7-alpine redis-server --appendonly yes || echo "⚠️  Redis container may already exist"
+    fi
+}
+
+# Function to start ChromaDB container
+start_chromadb_container() {
+    if ! check_service "ChromaDB" 8001 >/dev/null 2>&1; then
+        echo "🎨 Starting ChromaDB..."
+        docker run -d \
+            --name sms-ai-chroma \
+            --restart unless-stopped \
+            -p 8001:8000 \
+            -e CHROMA_HOST=0.0.0.0 \
+            -e CHROMA_PORT=8000 \
+            -e ALLOW_RESET=TRUE \
+            -v sms_ai_chroma_data:/chroma/chroma \
+            chromadb/chroma:latest || echo "⚠️  ChromaDB container may already exist"
+    fi
+}
+
+# Function to start RabbitMQ container
+start_rabbitmq_container() {
+    if ! check_service "RabbitMQ" 5672 >/dev/null 2>&1; then
+        echo "🐰 Starting RabbitMQ..."
+        docker run -d \
+            --name sms-ai-rabbitmq \
+            --restart unless-stopped \
+            -p 5672:5672 \
+            -p 15672:15672 \
+            -e RABBITMQ_DEFAULT_USER=admin \
+            -e RABBITMQ_DEFAULT_PASS=password123 \
+            -e RABBITMQ_DEFAULT_VHOST=sms_ai_service \
+            -v sms_ai_rabbitmq_data:/var/lib/rabbitmq \
+            rabbitmq:3-management || echo "⚠️  RabbitMQ container may already exist"
+    fi
+}
+
+# Function to start all individual containers
+start_individual_containers() {
+    echo "📦 Starting services individually..."
+    
+    start_mongodb_container
+    start_redis_container
+    start_chromadb_container
+    start_rabbitmq_container
+    
+    wait_for_services
+    
+    if check_all_services; then
+        show_service_dashboards
+        return 0
+    else
+        echo ""
+        echo "⚠️  Some services may still be starting up. Please wait a moment and check manually."
+        echo ""
+        return 1
+    fi
+}
+
+# Function to start database services
+start_database_services() {
+    echo ""
+    echo "🗄️  Starting database services..."
+    echo "=================================="
+    
+    # Check if Docker is available
+    if ! command -v docker &> /dev/null; then
+        echo "❌ Docker not found. Please install Docker first."
+        echo "   Run ./setup.sh to install Docker automatically"
+        return 1
+    fi
+    
+    # Check if Docker is running
+    if ! docker info >/dev/null 2>&1; then
+        echo "❌ Docker is not running. Please start Docker first."
+        return 1
+    fi
+    
+    echo "🐳 Starting database containers..."
+    
+    # Try docker-compose first if available
+    if [ -f "docker-compose.yml" ] && start_docker; then
+        return 0
+    fi
+    
+    # Fallback: start services individually
+    start_individual_containers
+}
+
+# Function to stop database services
+stop_database_services() {
+    echo ""
+    echo "🛑 Stopping database services..."
+    echo "================================"
+    
+    if [ -f "docker-compose.yml" ]; then
+        # Check if docker-compose command exists
+        if command -v docker-compose &> /dev/null; then
+            COMPOSE_CMD="docker-compose"
+        elif command -v docker &> /dev/null && docker compose version &> /dev/null; then
+            COMPOSE_CMD="docker compose"
+        else
+            COMPOSE_CMD=""
+        fi
+        
+        if [ -n "$COMPOSE_CMD" ]; then
+            echo "📋 Using $COMPOSE_CMD to stop services..."
+            $COMPOSE_CMD stop mongodb redis chromadb rabbitmq
+            echo "🗑️  Removing stopped containers..."
+            $COMPOSE_CMD rm -f mongodb redis chromadb rabbitmq
+        else
+            echo "❌ docker-compose not found. Stopping individual containers..."
+            docker stop sms-ai-mongo sms-ai-redis sms-ai-chroma sms-ai-rabbitmq 2>/dev/null || true
+            docker rm sms-ai-mongo sms-ai-redis sms-ai-chroma sms-ai-rabbitmq 2>/dev/null || true
+        fi
+    else
+        echo "🐳 Stopping individual containers..."
+        docker stop sms-ai-mongo sms-ai-redis sms-ai-chroma sms-ai-rabbitmq 2>/dev/null || true
+        docker rm sms-ai-mongo sms-ai-redis sms-ai-chroma sms-ai-rabbitmq 2>/dev/null || true
+    fi
+    
+    echo "✅ Database services stopped"
+}
+
 # Function to stop ngrok
 stop_ngrok() {
     echo "🛑 Stopping ngrok tunnel..."
@@ -476,6 +734,20 @@ while [[ $# -gt 0 ]]; do
             show_webhook_urls
             exit 0
             ;;
+        --services-only)
+            echo "🚀 Starting database services only..."
+            start_database_services
+            exit 0
+            ;;
+        --no-services)
+            SKIP_SERVICES=true
+            shift
+            ;;
+        --stop-services)
+            echo "🛑 Stopping database services..."
+            stop_database_services
+            exit 0
+            ;;
         -h|--help)
             echo "Usage: $0 [OPTIONS]"
             echo ""
@@ -494,12 +766,20 @@ while [[ $# -gt 0 ]]; do
             echo "  --status           Check ngrok tunnel status and exit"
             echo "  --webhooks         Show SMS webhook URLs and exit"
             echo ""
+            echo "Service Management:"
+            echo "  --services-only    Start database services only (no app)"
+            echo "  --no-services      Skip starting database services"
+            echo "  --stop-services    Stop all database services"
+            echo ""
             echo "Examples:"
             echo "  $0 --dev                    # Development with ngrok tunnel"
             echo "  $0 --prod                   # Production on port 1738"
             echo "  $0 --dev --port 9000        # Development on custom port with ngrok"
             echo "  $0 --qa --subdomain sms-ai  # QA with custom ngrok subdomain"
             echo "  $0 --dev --no-ngrok         # Development without ngrok (localhost only)"
+            echo "  $0 --services-only          # Start only database services"
+            echo "  $0 --dev --no-services      # Start app without starting services"
+            echo "  $0 --stop-services          # Stop all database services"
             echo "  $0 --status                 # Check ngrok status"
             echo "  $0 --webhooks               # Show webhook URLs"
             exit 0
@@ -613,6 +893,52 @@ fi
 # Set environment file for the application
 if [[ "$ENV_FILE" != ".env" ]]; then
     export DOTENV_PATH="$ENV_FILE"
+fi
+
+# Start database services unless explicitly skipped
+if [[ "$SKIP_SERVICES" != "true" ]]; then
+    echo ""
+    echo "🗄️  Checking and starting database services..."
+    echo "==============================================="
+    
+    # Check if services are already running
+    services_running=true
+    echo "🔍 Checking if services are already running..."
+    
+    if ! check_service "MongoDB" 27017 >/dev/null 2>&1; then
+        services_running=false
+    fi
+    if ! check_service "Redis" 6379 >/dev/null 2>&1; then
+        services_running=false
+    fi
+    if ! check_service "ChromaDB" 8001 >/dev/null 2>&1; then
+        services_running=false
+    fi
+    if ! check_service "RabbitMQ" 5672 >/dev/null 2>&1; then
+        services_running=false
+    fi
+    
+    if [ "$services_running" = true ]; then
+        echo "✅ All database services are already running!"
+        echo ""
+        echo "🌐 Service dashboards:"
+        echo "   📊 RabbitMQ Management: http://localhost:15672 (admin/password123)"
+        echo "   🔍 ChromaDB: http://localhost:8001"
+        echo ""
+    else
+        echo "🚀 Starting missing database services..."
+        if start_database_services; then
+            echo "✅ Database services started successfully!"
+        else
+            echo "⚠️  Some services may still be starting. The application will attempt to connect anyway."
+            echo "   If you see connection errors, please wait a moment for services to fully start."
+        fi
+    fi
+else
+    echo ""
+    echo "⏭️  Skipping database service startup (--no-services flag used)"
+    echo "   Make sure MongoDB, Redis, ChromaDB, and RabbitMQ are running manually"
+    echo ""
 fi
 
 # Handle ngrok tunnel for non-production environments
