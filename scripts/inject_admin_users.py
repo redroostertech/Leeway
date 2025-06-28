@@ -14,13 +14,13 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from motor.motor_asyncio import AsyncIOMotorClient
-import bcrypt
 from pydantic import ValidationError
 
 # Import models and configuration
 from app.models.admin import AdminUser, AdminRole
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.auth_service import AuthService
 
 class AdminUserInjector:
     """Handles injection of admin users into the database."""
@@ -29,11 +29,32 @@ class AdminUserInjector:
         self.client: Optional[AsyncIOMotorClient] = None
         self.db = None
         self.collection = None
-        self.password = "RedBoyz2!"
+        # Allow password to be set via environment variable
+        self.password = os.getenv("ADMIN_PASSWORD", "RedBoyz2!")
+        self._validate_password()
+        # Initialize auth service for password hashing
+        self.auth_service = AuthService()
         
+    def _validate_password(self):
+        """Validate that the password meets security requirements."""
+        if len(self.password) < 8:
+            raise ValueError("Password must be at least 8 characters long")
+        if not any(c.isupper() for c in self.password):
+            raise ValueError("Password must contain at least one uppercase letter")
+        if not any(c.islower() for c in self.password):
+            raise ValueError("Password must contain at least one lowercase letter")
+        if not any(c.isdigit() for c in self.password):
+            raise ValueError("Password must contain at least one digit")
+        if not any(c in "!@#$%^&*()_+-=[]{}|;:,.<>?" for c in self.password):
+            raise ValueError("Password must contain at least one special character")
+    
     async def connect_database(self):
         """Connect to MongoDB database."""
         try:
+            # Validate MongoDB URL format
+            if not settings.database.mongodb_url.startswith(('mongodb://', 'mongodb+srv://')):
+                raise ValueError("Invalid MongoDB URL format. Must start with 'mongodb://' or 'mongodb+srv://'")
+            
             logger.info(f"Connecting to MongoDB: {settings.database.mongodb_url}")
             self.client = AsyncIOMotorClient(settings.database.mongodb_url)
             self.db = self.client.sms_ai_service
@@ -58,17 +79,6 @@ class AdminUserInjector:
             self.client.close()
             logger.info("✅ Disconnected from MongoDB")
     
-    def hash_password(self, password: str) -> str:
-        """Hash password using bcrypt."""
-        try:
-            # Generate salt and hash password
-            salt = bcrypt.gensalt()
-            password_hash = bcrypt.hashpw(password.encode('utf-8'), salt)
-            return password_hash.decode('utf-8')
-        except Exception as e:
-            logger.error(f"❌ Failed to hash password: {e}")
-            raise
-    
     async def user_exists(self, username: str, email: str) -> bool:
         """Check if user already exists by username or email."""
         try:
@@ -81,7 +91,8 @@ class AdminUserInjector:
             return existing_user is not None
         except Exception as e:
             logger.error(f"❌ Failed to check if user exists: {e}")
-            return False
+            # Re-raise the exception to maintain consistency with other methods
+            raise
     
     async def create_admin_user(self, username: str, email: str, role: AdminRole, force_update: bool = False) -> bool:
         """Create or update an admin user."""
@@ -92,7 +103,7 @@ class AdminUserInjector:
                 return False
             
             # Hash the password
-            password_hash = self.hash_password(self.password)
+            password_hash = self.auth_service.hash_password(self.password)
             
             # Create AdminUser model
             admin_user = AdminUser(
@@ -194,9 +205,9 @@ class AdminUserInjector:
                 user = await self.collection.find_one({"username": username})
                 
                 if user:
-                    # Verify password hash
+                    # Verify password hash using auth service
                     stored_hash = user.get("password_hash", "")
-                    if bcrypt.checkpw(self.password.encode('utf-8'), stored_hash.encode('utf-8')):
+                    if self.auth_service.verify_password(self.password, stored_hash):
                         logger.info(f"✅ {username}: User exists with correct password and role {user.get('role')}")
                     else:
                         logger.error(f"❌ {username}: Password verification failed")
@@ -249,6 +260,28 @@ class AdminUserInjector:
         except Exception as e:
             logger.error(f"❌ Failed to list admin users: {e}")
             return False
+    
+    async def clear_admin_users(self) -> bool:
+        """Clear all admin users from the database."""
+        try:
+            logger.info("🗑️  Clearing all admin users from database...")
+            
+            # Count users before deletion
+            user_count = await self.collection.count_documents({})
+            
+            if user_count == 0:
+                logger.info("   No admin users found to clear")
+                return True
+            
+            # Delete all admin users
+            result = await self.collection.delete_many({})
+            
+            logger.info(f"✅ Cleared {result.deleted_count} admin user(s) from database")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to clear admin users: {e}")
+            return False
 
 async def main():
     """Main function to handle command line arguments and execute injection."""
@@ -263,20 +296,21 @@ Examples:
   python scripts/inject_admin_users.py --force            # Force update existing users
   python scripts/inject_admin_users.py --verify          # Only verify existing users
   python scripts/inject_admin_users.py --list            # List all admin users
+  python scripts/inject_admin_users.py --clear           # Clear all admin users
   python scripts/inject_admin_users.py --inject --verify # Inject and verify
+  python scripts/inject_admin_users.py --clear --inject  # Clear then inject
 
 Super Admin Users:
   • admin_west (michael.westbrooks@redroostertec.com) - SUPER_ADMIN
   • admin_vanpelt (ron.vanpelt@redroostertec.com) - SUPER_ADMIN
   
-Password: RedBoyz2!
+Password: RedBoyz2! (or set ADMIN_PASSWORD environment variable)
         """
     )
     
     parser.add_argument(
         "--inject", 
         action="store_true", 
-        default=True,
         help="Inject super admin users (default action)"
     )
     parser.add_argument(
@@ -295,6 +329,11 @@ Password: RedBoyz2!
         help="List all admin users"
     )
     parser.add_argument(
+        "--clear", 
+        action="store_true", 
+        help="Clear all admin users from database"
+    )
+    parser.add_argument(
         "--no-inject", 
         action="store_true", 
         help="Skip injection (only run other actions)"
@@ -307,7 +346,7 @@ Password: RedBoyz2!
         args.inject = False
     
     # Default to inject if no other action specified
-    if not (args.verify or args.list):
+    if not (args.verify or args.list or args.clear):
         args.inject = True
     
     logger.info("📱 SMS AI Service - Admin User Injection Script")
@@ -329,6 +368,12 @@ Password: RedBoyz2!
             logger.info("📋 LISTING ADMIN USERS")
             logger.info("-" * 30)
             success &= await injector.list_admin_users()
+        
+        # Clear users if requested
+        if args.clear:
+            logger.info("🗑️  CLEARING ADMIN USERS")
+            logger.info("-" * 30)
+            success &= await injector.clear_admin_users()
         
         # Inject users if requested
         if args.inject:
