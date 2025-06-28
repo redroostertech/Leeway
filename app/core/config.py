@@ -61,6 +61,18 @@ class AIProviderSettings(BaseSettings):
     max_cost_per_query: float = Field(0.0035, env="MAX_COST_PER_QUERY")
     cost_tracking_enabled: bool = Field(True, env="COST_TRACKING_ENABLED")
     
+    # Free credits for new users
+    initial_free_credits: float = Field(0.01, env="INITIAL_FREE_CREDITS")
+    
+    # Credit system configuration
+    free_credits_per_day: int = Field(25, env="FREE_CREDITS_PER_DAY")
+    credit_cost_usd: float = Field(0.0035, env="CREDIT_COST_USD")
+    
+    # Credit pricing tiers (credits per query type)
+    simple_query_credits: int = Field(1, env="SIMPLE_QUERY_CREDITS")
+    medium_query_credits: int = Field(2, env="MEDIUM_QUERY_CREDITS")
+    complex_query_credits: int = Field(4, env="COMPLEX_QUERY_CREDITS")
+    
     # Provider costs (USD)
     gemini_flash_cost: float = Field(0.00010, env="GEMINI_FLASH_COST")
     claude_haiku_cost: float = Field(0.00060, env="CLAUDE_HAIKU_COST")

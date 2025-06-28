@@ -1,22 +1,6 @@
 $(document).ready(function() {
-    // Check authentication
-    const token = localStorage.getItem('admin_token');
-    const user = JSON.parse(localStorage.getItem('admin_user') || '{}');
-    
-    if (!token) {
-        window.location.href = '/admin/';
-        return;
-    }
-
-    // Set user info
-    $('#userName').text(user.username || 'Admin');
-    $('#userRole').text(user.role || 'Administrator');
-    $('#userAvatar').text((user.username || 'A').charAt(0).toUpperCase());
-    
-    // Add user email if available
-    if (user.email) {
-        $('#userRole').text(user.role + ' • ' + user.email);
-    }
+    // Authentication is now handled by admin-auth.js
+    // Just set up event handlers and initialize dashboard
 
     // Event handlers
     $('#logoutBtn').on('click', handleLogout);
@@ -50,22 +34,13 @@ $(document).ready(function() {
         $.ajax({
             url: '/admin/api/stats',
             method: 'GET',
-            headers: {
-                'Authorization': 'Bearer ' + token
-            },
+            headers: adminAuth.getAuthHeaders(),
             success: function(response) {
                 if (response.success) {
                     updateStats(response.data);
                 }
-            },
-            error: function(xhr) {
-                if (xhr.status === 401) {
-                    // Token expired, redirect to login
-                    localStorage.removeItem('admin_token');
-                    localStorage.removeItem('admin_user');
-                    window.location.href = '/admin/';
-                }
             }
+            // Error handling is now automatic via admin-auth.js
         });
     }
 
@@ -73,21 +48,13 @@ $(document).ready(function() {
         $.ajax({
             url: '/admin/api/activity',
             method: 'GET',
-            headers: {
-                'Authorization': 'Bearer ' + token
-            },
+            headers: adminAuth.getAuthHeaders(),
             success: function(response) {
                 if (response.success) {
                     updateActivityList(response.data);
                 }
-            },
-            error: function(xhr) {
-                if (xhr.status === 401) {
-                    localStorage.removeItem('admin_token');
-                    localStorage.removeItem('admin_user');
-                    window.location.href = '/admin/';
-                }
             }
+            // Error handling is now automatic via admin-auth.js
         });
     }
 
@@ -95,21 +62,13 @@ $(document).ready(function() {
         $.ajax({
             url: '/admin/api/health',
             method: 'GET',
-            headers: {
-                'Authorization': 'Bearer ' + token
-            },
+            headers: adminAuth.getAuthHeaders(),
             success: function(response) {
                 if (response.success) {
                     updateSystemHealth(response.data);
                 }
-            },
-            error: function(xhr) {
-                if (xhr.status === 401) {
-                    localStorage.removeItem('admin_token');
-                    localStorage.removeItem('admin_user');
-                    window.location.href = '/admin/';
-                }
             }
+            // Error handling is now automatic via admin-auth.js
         });
     }
 
@@ -202,24 +161,8 @@ $(document).ready(function() {
     }
 
     function handleLogout() {
-        $.ajax({
-            url: '/admin/auth/logout',
-            method: 'POST',
-            headers: {
-                'Authorization': 'Bearer ' + token
-            },
-            success: function(response) {
-                localStorage.removeItem('admin_token');
-                localStorage.removeItem('admin_user');
-                window.location.href = '/admin/';
-            },
-            error: function() {
-                // Even if logout fails, clear local storage and redirect
-                localStorage.removeItem('admin_token');
-                localStorage.removeItem('admin_user');
-                window.location.href = '/admin/';
-            }
-        });
+        // Use the admin auth utility for logout
+        adminAuth.logout();
     }
 
     // Handle page visibility change to refresh data when tab becomes visible
@@ -235,13 +178,11 @@ $(document).ready(function() {
             limit: 20,
             ...filters
         };
-
+        
         $.ajax({
             url: '/admin/api/sms-messages',
             method: 'GET',
-            headers: {
-                'Authorization': 'Bearer ' + token
-            },
+            headers: adminAuth.getAuthHeaders(),
             data: params,
             success: function(response) {
                 if (response.success) {
@@ -250,16 +191,8 @@ $(document).ready(function() {
                     currentPage = page;
                     totalPages = Math.ceil(response.total / response.limit);
                 }
-            },
-            error: function(xhr) {
-                if (xhr.status === 401) {
-                    localStorage.removeItem('admin_token');
-                    localStorage.removeItem('admin_user');
-                    window.location.href = '/admin/';
-                } else {
-                    console.error('Failed to load SMS history:', xhr.responseText);
-                }
             }
+            // Error handling is now automatic via admin-auth.js
         });
     }
 
@@ -364,25 +297,15 @@ $(document).ready(function() {
         $.ajax({
             url: `/admin/api/sms-messages/${providerMessageId}`,
             method: 'GET',
-            headers: {
-                'Authorization': 'Bearer ' + token
-            },
+            headers: adminAuth.getAuthHeaders(),
             success: function(response) {
                 if (response.success) {
                     showMessageModal(response.data);
                 } else {
                     alert('Failed to load message details: ' + response.error);
                 }
-            },
-            error: function(xhr) {
-                if (xhr.status === 401) {
-                    localStorage.removeItem('admin_token');
-                    localStorage.removeItem('admin_user');
-                    window.location.href = '/admin/';
-                } else {
-                    alert('Failed to load message details');
-                }
             }
+            // Error handling is now automatic via admin-auth.js
         });
     };
 

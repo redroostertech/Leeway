@@ -732,14 +732,14 @@ class AnalyticsService:
                 activity_logs = [
                     {
                         "timestamp": datetime.now(timezone.utc) - timedelta(minutes=5),
-                        "username": "admin_west",
+                        "username": "admin_user",
                         "action": "login",
                         "details": {"ip": "192.168.1.100"},
                         "ip_address": "192.168.1.100"
                     },
                     {
                         "timestamp": datetime.now(timezone.utc) - timedelta(minutes=15),
-                        "username": "admin_vanpelt",
+                        "username": "admin_user",
                         "action": "viewed_stats",
                         "details": {"page": "dashboard"},
                         "ip_address": "192.168.1.101"
@@ -761,7 +761,7 @@ class AnalyticsService:
             return [
                 {
                     "timestamp": datetime.now(timezone.utc) - timedelta(minutes=5),
-                    "username": "admin_west",
+                    "username": "admin_user",
                     "action": "login",
                     "details": {"ip": "192.168.1.100"},
                     "ip_address": "192.168.1.100"

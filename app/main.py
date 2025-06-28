@@ -46,7 +46,7 @@ async def lifespan(app: FastAPI):
         await memory_manager.initialize()
         
         # Initialize auth service (creates default admin users)
-        await auth_service.initialize_default_users()
+        # await auth_service.initialize_default_users()
         
         # Initialize queue processor
         await queue_processor.initialize()

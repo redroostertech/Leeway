@@ -6,16 +6,16 @@ Provides real-time cost estimation and tracking for compliance and billing.
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Union
 from dataclasses import dataclass
 from enum import Enum
-
-from ..core.config import settings
-from ..core.logging import logger
-from ..models.base import BaseModelWithId, PyObjectId, Field
-from ..models.analytics import CostEntry, UsageMetrics, CostEvent, UserCostLimit
-from motor.motor_asyncio import AsyncIOMotorClient
+import json
 import redis.asyncio as redis
+from motor.motor_asyncio import AsyncIOMotorClient
+from app.core.config import settings
+from app.core.logging import logger
+from app.models.analytics import CostEntry, UsageMetrics, CostEvent, UserCostLimit
+from app.services.credit_calculator import credit_calculator
 
 
 class CostType(str, Enum):
@@ -145,7 +145,6 @@ class CostTracker:
         key = f"user_limit:{user_id}"
         cached = await self.redis.get(key)
         if cached:
-            import json
             return UserCostLimit(**json.loads(cached))
         # Fallback to MongoDB
         doc = await self.user_limits_collection.find_one({"user_id": user_id})
@@ -154,13 +153,30 @@ class CostTracker:
             await self.redis.set(key, limit.json(), ex=3600)  # cache for 1 hour
             return limit
         # Default limit if not set
-        limit = UserCostLimit(user_id=user_id)
+        limit = UserCostLimit(
+            user_id=user_id,
+            daily_credits=settings.ai_provider.free_credits_per_day,
+            monthly_credits=settings.ai_provider.free_credits_per_day * 30,
+            daily_limit_usd=settings.ai_provider.free_credits_per_day * settings.ai_provider.credit_cost_usd,
+            monthly_limit_usd=settings.ai_provider.free_credits_per_day * 30 * settings.ai_provider.credit_cost_usd
+        )
         await self.user_limits_collection.insert_one(limit.dict(by_alias=True))
         await self.redis.set(key, limit.json(), ex=3600)
         return limit
 
-    async def set_user_limit(self, user_id: str, daily_limit: float, monthly_limit: float, is_active: bool = True):
-        limit = UserCostLimit(user_id=user_id, daily_limit=daily_limit, monthly_limit=monthly_limit, is_active=is_active)
+    async def set_user_limit(self, user_id: str, daily_credits: int, monthly_credits: int, is_active: bool = True):
+        # Calculate USD equivalents
+        daily_limit_usd = daily_credits * settings.ai_provider.credit_cost_usd
+        monthly_limit_usd = monthly_credits * settings.ai_provider.credit_cost_usd
+        
+        limit = UserCostLimit(
+            user_id=user_id, 
+            daily_credits=daily_credits, 
+            monthly_credits=monthly_credits,
+            daily_limit_usd=daily_limit_usd,
+            monthly_limit_usd=monthly_limit_usd,
+            is_active=is_active
+        )
         await self.user_limits_collection.update_one(
             {"user_id": user_id},
             {"$set": limit.dict(exclude={"id", "created_at"}, by_alias=True)},
@@ -794,6 +810,141 @@ class CostTracker:
             "total_cost": 0.0
         }
         logger.info("Daily usage counters reset")
+
+    async def get_user_credits_usage(self, user_id: str, period: str) -> int:
+        # period: 'daily' or 'monthly'
+        now = datetime.now(timezone.utc)
+        if period == 'daily':
+            key = f"user_credits:{user_id}:{now.strftime('%Y%m%d')}"
+        else:
+            key = f"user_credits:{user_id}:{now.strftime('%Y%m')}"
+        usage = await self.redis.get(key)
+        return int(usage) if usage else 0
+
+    async def increment_user_credits_usage(self, user_id: str, credits: int, period: str):
+        now = datetime.now(timezone.utc)
+        if period == 'daily':
+            key = f"user_credits:{user_id}:{now.strftime('%Y%m%d')}"
+            expire = 60*60*24*2  # 2 days
+        else:
+            key = f"user_credits:{user_id}:{now.strftime('%Y%m')}"
+            expire = 60*60*24*32  # 32 days
+        await self.redis.incr(key, credits)
+        await self.redis.expire(key, expire)
+
+    async def can_user_afford_credits(self, user_id: str, credits_needed: int) -> bool:
+        # Get user limits
+        limit = await self.get_user_limit(user_id)
+        if not limit.is_active:
+            return True
+        # Get usage
+        daily_usage = await self.get_user_credits_usage(user_id, 'daily')
+        monthly_usage = await self.get_user_credits_usage(user_id, 'monthly')
+        # Enforce limits
+        if (daily_usage + credits_needed) > limit.daily_credits:
+            logger.warning(f"User {user_id} exceeded daily credit limit: {daily_usage + credits_needed} > {limit.daily_credits}")
+            return False
+        if (monthly_usage + credits_needed) > limit.monthly_credits:
+            logger.warning(f"User {user_id} exceeded monthly credit limit: {monthly_usage + credits_needed} > {limit.monthly_credits}")
+            return False
+        return True
+
+    async def check_user_credit_limits(self, user_id: str, credits_needed: int) -> Dict[str, Any]:
+        """Check if user has exceeded credit limits."""
+        # Get user limits from database
+        user_limit = await self.get_user_limit(user_id)
+        
+        # Get current usage from Redis
+        daily_usage = await self.get_user_credits_usage(user_id, 'daily')
+        monthly_usage = await self.get_user_credits_usage(user_id, 'monthly')
+        
+        # Calculate remaining credits
+        daily_remaining = max(0, user_limit.daily_credits - daily_usage)
+        monthly_remaining = max(0, user_limit.monthly_credits - monthly_usage)
+        
+        # Check if within limits
+        within_daily = (daily_usage + credits_needed) <= user_limit.daily_credits
+        within_monthly = (monthly_usage + credits_needed) <= user_limit.monthly_credits
+        within_limits = within_daily and within_monthly and user_limit.is_active
+        
+        return {
+            "within_limits": within_limits,
+            "daily_usage": daily_usage,
+            "daily_credits": user_limit.daily_credits,
+            "daily_remaining": daily_remaining,
+            "monthly_usage": monthly_usage,
+            "monthly_credits": user_limit.monthly_credits,
+            "monthly_remaining": monthly_remaining,
+            "credits_needed": credits_needed,
+            "limit_active": user_limit.is_active
+        }
+
+    async def track_credits(
+        self,
+        user_id: str,
+        credits_used: int,
+        cost_type: CostType,
+        metadata: Optional[Dict[str, Any]] = None
+    ) -> CostEntry:
+        """Track credit usage and log to MongoDB."""
+        # Calculate USD equivalent for internal tracking
+        usd_amount = credits_used * settings.ai_provider.credit_cost_usd
+        
+        cost_entry = CostEntry(
+            user_id=user_id,
+            cost_type=cost_type.value,
+            amount=usd_amount,
+            timestamp=datetime.now(timezone.utc),
+            metadata={
+                **(metadata or {}),
+                "credits_used": credits_used,
+                "credit_cost_usd": settings.ai_provider.credit_cost_usd
+            }
+        )
+        
+        # Update daily usage
+        self.daily_usage["total_cost"] += usd_amount
+        
+        if cost_type == CostType.AI_QUERY:
+            self.daily_usage["ai_queries"] += 1
+        elif cost_type in [CostType.SMS_SEND, CostType.SMS_RECEIVE]:
+            if cost_type == CostType.SMS_SEND:
+                self.daily_usage["sms_sent"] += 1
+            else:
+                self.daily_usage["sms_received"] += 1
+        elif cost_type in [CostType.MEMORY_STORAGE, CostType.MEMORY_RETRIEVAL]:
+            self.daily_usage["memory_operations"] += 1
+        
+        logger.info(f"Tracked credits: {credits_used} credits (${usd_amount:.4f}) for {cost_type.value}")
+        
+        # Increment credit usage in Redis
+        await self.increment_user_credits_usage(user_id, credits_used, 'daily')
+        await self.increment_user_credits_usage(user_id, credits_used, 'monthly')
+        
+        # Increment USD usage in Redis (for backward compatibility)
+        await self.increment_user_usage(user_id, usd_amount, 'daily')
+        await self.increment_user_usage(user_id, usd_amount, 'monthly')
+        
+        # Log to MongoDB
+        event = CostEvent(
+            user_id=user_id,
+            event_type=cost_type.value,
+            amount=usd_amount,
+            provider=metadata.get("provider") if metadata else None,
+            metadata={
+                **(metadata or {}),
+                "credits_used": credits_used,
+                "credit_cost_usd": settings.ai_provider.credit_cost_usd
+            },
+            timestamp=datetime.now(timezone.utc)
+        )
+        try:
+            await self.cost_events_collection.insert_one(event.dict(by_alias=True))
+            logger.info(f"Logged credit event to MongoDB: {event.event_type} {credits_used} credits (${event.amount:.4f}) for user {user_id}")
+        except Exception as e:
+            logger.error(f"Failed to log credit event to MongoDB: {e}")
+        
+        return cost_entry
 
 
 # Global cost tracker instance

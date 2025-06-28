@@ -15,7 +15,7 @@ from ..models.admin import AdminStats, AdminActivityLog
 from ..models.base import APIResponse, SMSMessage
 from ..services.admin_service import admin_service
 from ..services.analytics_service import analytics_service
-from ..services.cost_tracker import cost_tracker
+from ..services.cost_tracker import cost_tracker, CostType
 from ..services.auth_service import auth_service, AdminUser, UserRole
 from .dependencies import get_current_admin_user, require_admin, require_operator, require_viewer, check_service_health
 from app.models.analytics import UserCostLimit, CostEvent
@@ -693,12 +693,28 @@ async def get_test_credits(
         
         # Get test credits from cost tracker
         user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
-        credits = await cost_tracker.get_user_credits(user_id)
+        
+        # Get user limit (which represents available credits)
+        user_limit = await cost_tracker.get_user_limit(user_id)
+        
+        # Get current usage
+        daily_usage = await cost_tracker.get_user_usage(user_id, 'daily')
+        monthly_usage = await cost_tracker.get_user_usage(user_id, 'monthly')
+        
+        # Calculate remaining credits
+        daily_remaining = max(0, user_limit.daily_limit - daily_usage)
+        monthly_remaining = max(0, user_limit.monthly_limit - monthly_usage)
         
         return {
             "phone_number": phone_number,
             "user_id": user_id,
-            "credits": credits,
+            "daily_limit": user_limit.daily_limit,
+            "monthly_limit": user_limit.monthly_limit,
+            "daily_usage": daily_usage,
+            "monthly_usage": monthly_usage,
+            "daily_remaining": daily_remaining,
+            "monthly_remaining": monthly_remaining,
+            "is_active": user_limit.is_active,
             "is_test_mode": True
         }
         
@@ -719,16 +735,19 @@ async def set_test_credits(
         if not phone_number.startswith('+'):
             phone_number = '+' + phone_number
         
-        # Set test credits in cost tracker
+        # Set test credits in cost tracker by updating user limits
         user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
-        await cost_tracker.set_user_credits(user_id, credits)
+        
+        # Set both daily and monthly limits to the specified credits
+        await cost_tracker.set_user_limit(user_id, daily_limit=credits, monthly_limit=credits, is_active=True)
         
         logger.info(f"Test credits set for {phone_number}: {credits} by {current_user.username}")
         
         return {
             "phone_number": phone_number,
             "user_id": user_id,
-            "credits": credits,
+            "daily_limit": credits,
+            "monthly_limit": credits,
             "is_test_mode": True,
             "message": f"Test credits set to {credits}"
         }
@@ -752,23 +771,29 @@ async def simulate_test_purchase(
         
         user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
         
-        # Get current credits
-        current_credits = await cost_tracker.get_user_credits(user_id)
+        # Get current user limit
+        user_limit = await cost_tracker.get_user_limit(user_id)
         
-        # Add purchase amount
-        new_credits = current_credits + purchase_amount
-        await cost_tracker.set_user_credits(user_id, new_credits)
+        # Add purchase amount to both daily and monthly limits
+        new_daily_limit = user_limit.daily_limit + purchase_amount
+        new_monthly_limit = user_limit.monthly_limit + purchase_amount
+        
+        # Update user limits
+        await cost_tracker.set_user_limit(user_id, daily_limit=new_daily_limit, monthly_limit=new_monthly_limit, is_active=True)
         
         # Log the purchase event
-        await cost_tracker.log_cost_event(
+        await cost_tracker.track_cost(
             user_id=user_id,
-            event_type="purchase",
+            cost_type=CostType.AI_QUERY,  # Using AI_QUERY as a placeholder for purchase events
             amount=purchase_amount,
-            description=f"Test purchase simulation by {current_user.username}",
             metadata={
+                "provider": "test",
                 "phone_number": phone_number,
-                "previous_credits": current_credits,
-                "new_credits": new_credits,
+                "previous_daily_limit": user_limit.daily_limit,
+                "previous_monthly_limit": user_limit.monthly_limit,
+                "new_daily_limit": new_daily_limit,
+                "new_monthly_limit": new_monthly_limit,
+                "event_type": "purchase",
                 "is_test_mode": True
             }
         )
@@ -779,8 +804,10 @@ async def simulate_test_purchase(
             "phone_number": phone_number,
             "user_id": user_id,
             "purchase_amount": purchase_amount,
-            "previous_credits": current_credits,
-            "new_credits": new_credits,
+            "previous_daily_limit": user_limit.daily_limit,
+            "previous_monthly_limit": user_limit.monthly_limit,
+            "new_daily_limit": new_daily_limit,
+            "new_monthly_limit": new_monthly_limit,
             "is_test_mode": True,
             "message": f"Test purchase of {purchase_amount} credits successful"
         }
@@ -803,21 +830,23 @@ async def simulate_test_expiry(
         
         user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
         
-        # Get current credits
-        current_credits = await cost_tracker.get_user_credits(user_id)
+        # Get current user limit
+        user_limit = await cost_tracker.get_user_limit(user_id)
         
-        # Set credits to 0 (expired)
-        await cost_tracker.set_user_credits(user_id, 0.0)
+        # Set limits to 0 (expired)
+        await cost_tracker.set_user_limit(user_id, daily_limit=0.0, monthly_limit=0.0, is_active=True)
         
         # Log the expiry event
-        await cost_tracker.log_cost_event(
+        await cost_tracker.track_cost(
             user_id=user_id,
-            event_type="expiry",
-            amount=current_credits,
-            description=f"Test credit expiry simulation by {current_user.username}",
+            cost_type=CostType.AI_QUERY,  # Using AI_QUERY as a placeholder for expiry events
+            amount=user_limit.daily_limit + user_limit.monthly_limit,
             metadata={
+                "provider": "test",
                 "phone_number": phone_number,
-                "previous_credits": current_credits,
+                "previous_daily_limit": user_limit.daily_limit,
+                "previous_monthly_limit": user_limit.monthly_limit,
+                "event_type": "expiry",
                 "is_test_mode": True
             }
         )
@@ -827,10 +856,12 @@ async def simulate_test_expiry(
         return {
             "phone_number": phone_number,
             "user_id": user_id,
-            "previous_credits": current_credits,
-            "new_credits": 0.0,
+            "previous_daily_limit": user_limit.daily_limit,
+            "previous_monthly_limit": user_limit.monthly_limit,
+            "new_daily_limit": 0.0,
+            "new_monthly_limit": 0.0,
             "is_test_mode": True,
-            "message": f"Test credit expiry simulated - credits reduced from {current_credits} to 0"
+            "message": f"Test credit expiry simulated - credits reduced from {user_limit.daily_limit + user_limit.monthly_limit} to 0"
         }
         
     except Exception as e:

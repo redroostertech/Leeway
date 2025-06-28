@@ -8,6 +8,7 @@ from typing import Dict, Any, List, Optional, Union
 from enum import Enum
 from pydantic import BaseModel, Field, validator
 from ..models.base import PyObjectId
+from ..core.config import settings
 
 from .base import BaseModelWithId
 
@@ -371,9 +372,16 @@ class CostEvent(BaseModelWithId):
 
 
 class UserCostLimit(BaseModelWithId):
-    """User-specific cost/usage limits."""
+    """User-specific cost/usage limits in credits."""
     user_id: str = Field(..., description="User ID")
-    daily_limit: float = Field(10.0, description="Daily cost limit in USD")
-    monthly_limit: float = Field(100.0, description="Monthly cost limit in USD")
+    
+    # Credit limits (user-facing)
+    daily_credits: int = Field(default_factory=lambda: settings.ai_provider.free_credits_per_day, description="Daily credit limit")
+    monthly_credits: int = Field(default_factory=lambda: settings.ai_provider.free_credits_per_day * 30, description="Monthly credit limit")
+    
+    # USD limits (internal tracking - for cost analysis)
+    daily_limit_usd: float = Field(default_factory=lambda: settings.ai_provider.free_credits_per_day * settings.ai_provider.credit_cost_usd, description="Daily cost limit in USD")
+    monthly_limit_usd: float = Field(default_factory=lambda: settings.ai_provider.free_credits_per_day * 30 * settings.ai_provider.credit_cost_usd, description="Monthly cost limit in USD")
+    
     is_active: bool = Field(True, description="Is limit enforcement active?")
     last_updated: datetime = Field(default_factory=lambda: datetime.now(timezone.utc)) 

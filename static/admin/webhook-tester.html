@@ -360,6 +360,9 @@
         </div>
     </div>
 
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="/static/js/admin-auth.js"></script>
+
     <script>
         // Webhook Test Functions
         document.getElementById('webhookForm').addEventListener('submit', async function(e) {
@@ -370,17 +373,8 @@
             const message = document.getElementById('message').value;
             
             try {
-                const response = await fetch('/admin/api/test/webhook', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/x-www-form-urlencoded',
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    },
-                    body: new URLSearchParams({
-                        provider: provider,
-                        phone_number: phoneNumber,
-                        message: message
-                    })
+                const response = await adminAuth.apiRequest(`/admin/api/test/webhook?provider=${encodeURIComponent(provider)}&phone_number=${encodeURIComponent(phoneNumber)}&message=${encodeURIComponent(message)}`, {
+                    method: 'POST'
                 });
                 
                 const result = await response.json();
@@ -412,13 +406,7 @@
             }
             
             try {
-                const response = await fetch(`/admin/api/test/credits/${phoneNumber}`, {
-                    headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    }
-                });
-                
-                const result = await response.json();
+                const result = await adminAuth.apiRequestJson(`/admin/api/test/credits/${phoneNumber}`);
                 
                 document.getElementById('creditResults').style.display = 'block';
                 document.getElementById('creditResponse').textContent = JSON.stringify(result, null, 2);
@@ -441,14 +429,9 @@
             }
             
             try {
-                const response = await fetch(`/admin/api/test/credits/${phoneNumber}?credits=${credits}`, {
-                    method: 'PUT',
-                    headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    }
+                const result = await adminAuth.apiRequestJson(`/admin/api/test/credits/${phoneNumber}?credits=${credits}`, {
+                    method: 'PUT'
                 });
-                
-                const result = await response.json();
                 
                 document.getElementById('creditResults').style.display = 'block';
                 document.getElementById('creditResponse').textContent = JSON.stringify(result, null, 2);
@@ -471,14 +454,9 @@
             }
             
             try {
-                const response = await fetch(`/admin/api/test/credits/${phoneNumber}/simulate-purchase?purchase_amount=${purchaseAmount}`, {
-                    method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    }
+                const result = await adminAuth.apiRequestJson(`/admin/api/test/credits/${phoneNumber}/simulate-purchase?purchase_amount=${purchaseAmount}`, {
+                    method: 'POST'
                 });
-                
-                const result = await response.json();
                 
                 document.getElementById('creditResults').style.display = 'block';
                 document.getElementById('creditResponse').textContent = JSON.stringify(result, null, 2);
@@ -504,14 +482,9 @@
             }
             
             try {
-                const response = await fetch(`/admin/api/test/credits/${phoneNumber}/simulate-expiry`, {
-                    method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    }
+                const result = await adminAuth.apiRequestJson(`/admin/api/test/credits/${phoneNumber}/simulate-expiry`, {
+                    method: 'POST'
                 });
-                
-                const result = await response.json();
                 
                 document.getElementById('creditResults').style.display = 'block';
                 document.getElementById('creditResponse').textContent = JSON.stringify(result, null, 2);
@@ -527,13 +500,7 @@
         // Test Messages Functions
         async function loadTestMessages() {
             try {
-                const response = await fetch('/admin/api/test/messages', {
-                    headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    }
-                });
-                
-                const result = await response.json();
+                const result = await adminAuth.apiRequestJson('/admin/api/test/messages');
                 
                 const messagesContainer = document.getElementById('testMessages');
                 
@@ -563,14 +530,10 @@
             }
             
             try {
-                const response = await fetch('/admin/api/test/messages', {
-                    method: 'DELETE',
-                    headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('admin_token')}`
-                    }
+                const result = await adminAuth.apiRequestJson('/admin/api/test/messages', {
+                    method: 'DELETE'
                 });
                 
-                const result = await response.json();
                 alert(result.message);
                 loadTestMessages();
                 

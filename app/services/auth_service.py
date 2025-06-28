@@ -101,6 +101,26 @@ class AuthService:
         self.db = self.mongo_client.sms_ai_service
         self.admin_users_collection = self.db.admin_users
     
+    def _map_database_role_to_user_role(self, db_role: str) -> UserRole:
+        """Map database role string to UserRole enum."""
+        role_mapping = {
+            "viewer": UserRole.VIEWER,
+            "operator": UserRole.OPERATOR,
+            "admin": UserRole.ADMIN,
+            "super_admin": UserRole.SUPER_ADMIN,
+            # Handle legacy role names
+            "super": UserRole.SUPER_ADMIN,
+            "administrator": UserRole.ADMIN,
+            "user": UserRole.VIEWER
+        }
+        
+        mapped_role = role_mapping.get(db_role.lower())
+        if mapped_role is None:
+            logger.warning(f"Unknown role '{db_role}' found in database, defaulting to VIEWER")
+            return UserRole.VIEWER
+        
+        return mapped_role
+    
     def hash_password(self, password: str) -> str:
         """Hash password using bcrypt."""
         salt = bcrypt.gensalt()
@@ -255,7 +275,7 @@ class AuthService:
                 username=user_doc["username"],
                 email=user_doc["email"],
                 password_hash=user_doc["password_hash"],
-                role=UserRole(user_doc["role"]),
+                role=self._map_database_role_to_user_role(user_doc["role"]),
                 is_active=user_doc.get("is_active", True),
                 last_login=datetime.fromisoformat(user_doc["last_login"]) if user_doc.get("last_login") else None,
                 failed_attempts=user_doc.get("failed_attempts", 0),
@@ -281,7 +301,7 @@ class AuthService:
                 username=user_doc["username"],
                 email=user_doc["email"],
                 password_hash=user_doc["password_hash"],
-                role=UserRole(user_doc["role"]),
+                role=self._map_database_role_to_user_role(user_doc["role"]),
                 is_active=user_doc.get("is_active", True),
                 last_login=datetime.fromisoformat(user_doc["last_login"]) if user_doc.get("last_login") else None,
                 failed_attempts=user_doc.get("failed_attempts", 0),
@@ -296,6 +316,7 @@ class AuthService:
     def has_permission(self, user: AdminUser, required_role: UserRole) -> bool:
         """Check if user has required role permission."""
         role_hierarchy = {
+            UserRole.SUPER_ADMIN: 4,
             UserRole.ADMIN: 3,
             UserRole.OPERATOR: 2,
             UserRole.VIEWER: 1
@@ -305,50 +326,6 @@ class AuthService:
         required_level = role_hierarchy.get(required_role, 0)
         
         return user_level >= required_level
-
-    async def initialize_default_users(self):
-        """Initialize default admin users in database."""
-        try:
-            # Get admin credentials from environment variables
-            admin_password = os.getenv("ADMIN_PASSWORD", "admin123")
-            super_admin_password = os.getenv("SUPER_ADMIN_PASSWORD", "superadmin123")
-            
-            # Check if users already exist
-            existing_users = await self.admin_users_collection.find({}).to_list(length=10)
-            if existing_users:
-                logger.info("Admin users already exist in database")
-                return
-            
-            # Create default admin users
-            default_users = [
-                {
-                    "username": "admin_west",
-                    "email": "admin@leeway.ai",
-                    "password_hash": self.hash_password(admin_password),
-                    "role": UserRole.ADMIN,
-                    "is_active": True,
-                    "created_at": datetime.now(timezone.utc),
-                    "last_login": None,
-                    "token_version": 1
-                },
-                {
-                    "username": "admin_vanpelt",
-                    "email": "superadmin@leeway.ai", 
-                    "password_hash": self.hash_password(super_admin_password),
-                    "role": UserRole.ADMIN,
-                    "is_active": True,
-                    "created_at": datetime.now(timezone.utc),
-                    "last_login": None,
-                    "token_version": 1
-                }
-            ]
-            
-            await self.admin_users_collection.insert_many(default_users)
-            logger.info("Default admin users created")
-            
-        except Exception as e:
-            logger.error(f"Failed to initialize default admin users: {e}")
-
 
 # Global auth service instance
 auth_service = AuthService() 
