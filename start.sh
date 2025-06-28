@@ -411,7 +411,7 @@ show_all_urls() {
     echo "    └── Username: admin"
     echo "    └── Password: password123"
     echo "  • ChromaDB:                http://localhost:8001"
-    echo "  • Redis:                   redis://localhost:6379"
+    echo "  • Redis:                   redis://:redisStrongPass2024!@localhost:6379"
     echo "  • MongoDB:                 mongodb://localhost:27017"
     echo ""
     
@@ -626,7 +626,7 @@ detect_compose_command() {
 start_compose_services() {
     local compose_cmd="$1"
     echo "🚀 Starting services with: $compose_cmd up -d"
-    $compose_cmd up -d mongodb redis chromadb rabbitmq
+    $compose_cmd up -d mongodb redis chroma rabbitmq
 }
 
 # Function to wait for services to start
@@ -731,7 +731,7 @@ start_redis_container() {
             --restart unless-stopped \
             -p 6379:6379 \
             -v sms_ai_redis_data:/data \
-            redis:7-alpine redis-server --appendonly yes || echo "⚠️  Redis container may already exist"
+            redis:7-alpine redis-server --requirepass redisStrongPass2024! --appendonly yes || echo "⚠️  Redis container may already exist"
     fi
 }
 

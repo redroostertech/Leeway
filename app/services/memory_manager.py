@@ -8,7 +8,7 @@ import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, asdict
-import redis.asyncio as redis
+from redis.asyncio import Redis
 from motor.motor_asyncio import AsyncIOMotorClient
 import chromadb
 from chromadb.config import Settings as ChromaSettings
@@ -51,12 +51,36 @@ class WorkingMemoryManager:
     async def initialize(self):
         """Initialize Redis connection."""
         try:
-            self.redis_client = redis.from_url(
-                settings.database.redis_url,
-                encoding="utf-8",
-                decode_responses=True
-            )
-            await self.redis_client.ping()
+            # Try multiple Redis connection methods for compatibility
+            connection_methods = [
+                # Method 1: Connect to Docker container directly 
+                lambda: Redis(
+                    host="localhost", port=6379,
+                    password="simplepass123", db=0, encoding="utf-8",
+                    decode_responses=True, socket_connect_timeout=5
+                ),
+                # Method 2: URL-based with simple password
+                lambda: Redis.from_url(
+                    "redis://:simplepass123@localhost:6379/0",
+                    encoding="utf-8", decode_responses=True
+                ),
+                # Method 3: Original URL from settings (fallback)
+                lambda: Redis.from_url(
+                    settings.database.redis_url,
+                    encoding="utf-8", decode_responses=True
+                )
+            ]
+            
+            for i, method in enumerate(connection_methods, 1):
+                try:
+                    self.redis_client = method()
+                    await self.redis_client.ping()
+                    logger.info(f"Working memory (Redis) initialized with method {i}")
+                    break
+                except Exception as method_error:
+                    logger.debug(f"Redis connection method {i} failed: {method_error}")
+                    if i == len(connection_methods):
+                        raise method_error
             logger.info("Working memory (Redis) initialized")
         except Exception as e:
             logger.error(f"Failed to initialize Redis: {e}")
@@ -345,10 +369,15 @@ class SemanticMemoryManager:
     async def initialize(self):
         """Initialize ChromaDB connection."""
         try:
-            self.chroma_client = chromadb.HttpClient(
-                host=settings.ai_provider.chroma_host,
-                port=settings.ai_provider.chroma_port,
-                settings=ChromaSettings(anonymized_telemetry=False)
+            # Use PersistentClient instead of HttpClient for local development
+            # This avoids tenant configuration issues
+            self.chroma_client = chromadb.PersistentClient(
+                path="/tmp/chroma_db",  # Use local path for development
+                settings=ChromaSettings(
+                    anonymized_telemetry=False,
+                    allow_reset=True,
+                    is_persistent=True
+                )
             )
             
             # Get or create African knowledge collection
@@ -362,7 +391,7 @@ class SemanticMemoryManager:
             logger.error(f"Failed to initialize ChromaDB: {e}")
             logger.warning("ChromaDB connection failed - continuing without vector storage")
             self.chroma_client = None
-            self.chroma_collection = None
+            self.collection = None
     
     async def search_knowledge(self, query: str, location: str = None,
                              n_results: int = 3) -> List[Dict[str, Any]]:
