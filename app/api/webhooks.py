@@ -192,12 +192,17 @@ class SMSProcessor:
             }
     
     @staticmethod
-    async def _send_free_sms(phone_number: str, message: str, provider: str):
+    async def _send_free_sms(phone_number: str, message: str, provider: str, is_test_mode: bool = False):
         """Send SMS for free (system feedback - no cost tracking)."""
         try:
-            # Send directly without cost tracking
-            await sms_gateway.send_sms(phone_number, message)
-            logger.info(f"Free system SMS sent to {phone_number}: {message[:50]}...")
+            if is_test_mode:
+                # In test mode, just log the message instead of sending
+                logger.info(f"[TEST MODE] Free system SMS would be sent to {phone_number}: {message[:50]}...")
+                # TODO: Store test messages in test storage for admin dashboard display
+            else:
+                # Send directly without cost tracking
+                await sms_gateway.send_sms(phone_number, message)
+                logger.info(f"Free system SMS sent to {phone_number}: {message[:50]}...")
         except Exception as e:
             log_error(e, {"operation": "send_free_sms", "phone_number": phone_number})
     
@@ -297,8 +302,14 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
         body = await request.body()
         signature = request.headers.get("X-Africas-Talking-Signature", "")
         
-        # Verify signature (optional for development)
-        if not settings.application.debug:
+        # Check for test mode
+        is_test_mode = (
+            settings.application.debug or 
+            request.headers.get("X-Admin-Test") == "true"
+        )
+        
+        # Verify signature (skip in test mode or debug mode)
+        if not is_test_mode:
             if not verify_africas_talking_signature(body, signature):
                 raise HTTPException(status_code=401, detail="Invalid signature")
         
@@ -322,14 +333,15 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             phone_number, message_content
         )
         
-        # Log the incoming message
+        # Log the incoming message (use test storage if in test mode)
         await SMSProcessor._log_message_to_database(
             phone_number, message_content, "africas_talking", 
             {
                 "message_id": message_id,
                 "linkId": form_data.get("linkId", ""),
                 "date": form_data.get("date", ""),
-                "to": form_data.get("to", "")
+                "to": form_data.get("to", ""),
+                "is_test_mode": is_test_mode
             },
             classification_result
         )
@@ -341,7 +353,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             if classification_result.detected_language == "sw":
                 thinking_msg = "Nafikiria..."
             
-            await SMSProcessor._send_free_sms(phone_number, thinking_msg, "africas_talking")
+            await SMSProcessor._send_free_sms(phone_number, thinking_msg, "africas_talking", is_test_mode)
             
             # Enqueue AI processing request
             ai_request = AIProcessingRequest(
@@ -352,7 +364,8 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     "message_id": message_id,
                     "linkId": form_data.get("linkId", ""),
                     "date": form_data.get("date", ""),
-                    "to": form_data.get("to", "")
+                    "to": form_data.get("to", ""),
+                    "is_test_mode": is_test_mode
                 },
                 classification_result=classification_result
             )
@@ -367,7 +380,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             if classification_result.detected_language == "sw":
                 interruption_msg = "Kukatiza ujumbe uliotangulia..."
             
-            await SMSProcessor._send_free_sms(phone_number, interruption_msg, "africas_talking")
+            await SMSProcessor._send_free_sms(phone_number, interruption_msg, "africas_talking", is_test_mode)
             
             # Enqueue AI processing request (will cancel previous)
             ai_request = AIProcessingRequest(
@@ -378,7 +391,8 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     "message_id": message_id,
                     "linkId": form_data.get("linkId", ""),
                     "date": form_data.get("date", ""),
-                    "to": form_data.get("to", "")
+                    "to": form_data.get("to", ""),
+                    "is_test_mode": is_test_mode
                 },
                 classification_result=classification_result
             )
@@ -393,7 +407,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                 None, phone_number, message_content, classification_result.detected_language
             )
             
-            await SMSProcessor._send_free_sms(phone_number, consent_response[0], "africas_talking")
+            await SMSProcessor._send_free_sms(phone_number, consent_response[0], "africas_talking", is_test_mode)
             
             return "SMS received successfully"
             
@@ -403,7 +417,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             if classification_result.detected_language == "sw":
                 spam_msg = "Ujumbe haujafanyiwa kazi."
             
-            await SMSProcessor._send_free_sms(phone_number, spam_msg, "africas_talking")
+            await SMSProcessor._send_free_sms(phone_number, spam_msg, "africas_talking", is_test_mode)
             
             return "SMS received successfully"
         
@@ -425,8 +439,14 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
         body = await request.body()
         signature = request.headers.get("X-Twilio-Signature", "")
         
-        # Verify signature (optional for development)
-        if not settings.application.debug:
+        # Check for test mode
+        is_test_mode = (
+            settings.application.debug or 
+            request.headers.get("X-Admin-Test") == "true"
+        )
+        
+        # Verify signature (skip in test mode or debug mode)
+        if not is_test_mode:
             url = str(request.url)
             if not verify_twilio_signature(body, signature, url):
                 raise HTTPException(status_code=401, detail="Invalid signature")
@@ -442,20 +462,101 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
         if not phone_number or not message_content:
             raise HTTPException(status_code=400, detail="Missing required fields")
         
-        # Process SMS in background
-        background_tasks.add_task(
-            SMSProcessor.process_sms_message,
-            phone_number=phone_number,
-            message_content=message_content,
-            provider="twilio",
-            provider_data={
+        # Classify the message to determine next action
+        classification_result = await message_classifier.classify_message(
+            phone_number, message_content
+        )
+        
+        # Log the incoming message (use test storage if in test mode)
+        await SMSProcessor._log_message_to_database(
+            phone_number, message_content, "twilio", 
+            {
                 "message_sid": message_sid,
                 "account_sid": form_data.get("AccountSid", ""),
                 "to": form_data.get("To", ""),
                 "num_media": form_data.get("NumMedia", "0"),
-                "sms_status": form_data.get("SmsStatus", "")
-            }
+                "sms_status": form_data.get("SmsStatus", ""),
+                "is_test_mode": is_test_mode
+            },
+            classification_result
         )
+        
+        # Handle different message types based on classification
+        if classification_result.next_action == NextAction.PROCESS_AI:
+            # Send immediate "Thinking..." feedback (FREE - system message)
+            thinking_msg = "Thinking..."
+            if classification_result.detected_language == "sw":
+                thinking_msg = "Nafikiria..."
+            
+            await SMSProcessor._send_free_sms(phone_number, thinking_msg, "twilio", is_test_mode)
+            
+            # Enqueue AI processing request
+            ai_request = AIProcessingRequest(
+                phone_number=phone_number,
+                message_content=message_content,
+                provider="twilio",
+                provider_data={
+                    "message_sid": message_sid,
+                    "account_sid": form_data.get("AccountSid", ""),
+                    "to": form_data.get("To", ""),
+                    "num_media": form_data.get("NumMedia", "0"),
+                    "sms_status": form_data.get("SmsStatus", ""),
+                    "is_test_mode": is_test_mode
+                },
+                classification_result=classification_result
+            )
+            
+            await queue_processor.enqueue_ai_request(ai_request)
+            
+            return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
+            
+        elif classification_result.next_action == NextAction.INTERRUPTION:
+            # Send immediate interruption notification (FREE - system message)
+            interruption_msg = "Interrupting previous message..."
+            if classification_result.detected_language == "sw":
+                interruption_msg = "Kukatiza ujumbe uliotangulia..."
+            
+            await SMSProcessor._send_free_sms(phone_number, interruption_msg, "twilio", is_test_mode)
+            
+            # Enqueue AI processing request (will cancel previous)
+            ai_request = AIProcessingRequest(
+                phone_number=phone_number,
+                message_content=message_content,
+                provider="twilio",
+                provider_data={
+                    "message_sid": message_sid,
+                    "account_sid": form_data.get("AccountSid", ""),
+                    "to": form_data.get("To", ""),
+                    "num_media": form_data.get("NumMedia", "0"),
+                    "sms_status": form_data.get("SmsStatus", ""),
+                    "is_test_mode": is_test_mode
+                },
+                classification_result=classification_result
+            )
+            
+            await queue_processor.enqueue_ai_request(ai_request)
+            
+            return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
+            
+        elif classification_result.next_action in [NextAction.PRIVACY_COMMAND, NextAction.CONSENT_COMMAND]:
+            # Handle privacy/consent commands immediately (FREE - system feedback)
+            consent_response = await sms_consent_service.handle_consent_request(
+                None, phone_number, message_content, classification_result.detected_language
+            )
+            
+            await SMSProcessor._send_free_sms(phone_number, consent_response[0], "twilio", is_test_mode)
+            
+            return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
+            
+        elif classification_result.next_action == NextAction.SPAM:
+            # Handle spam - send minimal response (FREE - system feedback)
+            spam_msg = "Message not processed."
+            if classification_result.detected_language == "sw":
+                spam_msg = "Ujumbe haujafanyiwa kazi."
+            
+            await SMSProcessor._send_free_sms(phone_number, spam_msg, "twilio", is_test_mode)
+            
+            return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
         
         # Return TwiML response
         return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'

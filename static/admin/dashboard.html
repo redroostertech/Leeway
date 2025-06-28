@@ -6,195 +6,299 @@
     <title>Admin Dashboard - Leeway AI</title>
     <link rel="stylesheet" href="/static/css/styles.css">
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <style>
+        .dashboard-layout {
+            display: flex;
+            height: 100vh;
+        }
+        
+        .side-menu {
+            width: 250px;
+            background: #2c3e50;
+            color: white;
+            padding: 20px 0;
+            box-shadow: 2px 0 5px rgba(0,0,0,0.1);
+        }
+        
+        .side-menu-header {
+            padding: 0 20px 20px 20px;
+            border-bottom: 1px solid #34495e;
+            margin-bottom: 20px;
+        }
+        
+        .side-menu-title {
+            font-size: 18px;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+        
+        .side-menu-subtitle {
+            font-size: 12px;
+            opacity: 0.7;
+        }
+        
+        .side-menu-nav {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+        
+        .side-menu-nav li {
+            margin: 0;
+        }
+        
+        .side-menu-nav a {
+            display: flex;
+            align-items: center;
+            padding: 15px 20px;
+            color: white;
+            text-decoration: none;
+            transition: background-color 0.3s;
+            border-left: 3px solid transparent;
+        }
+        
+        .side-menu-nav a:hover {
+            background: #34495e;
+            border-left-color: #3498db;
+        }
+        
+        .side-menu-nav a.active {
+            background: #34495e;
+            border-left-color: #3498db;
+        }
+        
+        .side-menu-nav a i {
+            margin-right: 10px;
+            font-size: 16px;
+        }
+        
+        .main-dashboard {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        
+        .dashboard-container {
+            flex: 1;
+            overflow-y: auto;
+        }
+    </style>
 </head>
 <body>
-    <div class="dashboard-container">
-        <!-- Header -->
-        <div class="dashboard-header">
-            <div class="header-left">
-                <h1>Leeway AI Admin</h1>
-                <span>Super Admin Portal</span>
+    <div class="dashboard-layout">
+        <!-- Side Menu -->
+        <div class="side-menu">
+            <div class="side-menu-header">
+                <div class="side-menu-title">Leeway AI</div>
+                <div class="side-menu-subtitle">Admin Portal</div>
             </div>
-            <div class="header-right">
-                <div class="user-info">
-                    <div class="user-avatar" id="userAvatar">A</div>
-                    <div class="user-details">
-                        <div class="user-name" id="userName">Admin</div>
-                        <div class="user-role" id="userRole">Administrator</div>
-                    </div>
-                </div>
-                <button class="logout-btn" id="logoutBtn">Logout</button>
-            </div>
+            
+            <ul class="side-menu-nav">
+                <li>
+                    <a href="/admin/dashboard" class="active" id="homeLink">
+                        <i>🏠</i>
+                        Home
+                    </a>
+                </li>
+                <li>
+                    <a href="/admin/webhook-tester" id="testSmsLink">
+                        <i>🧪</i>
+                        Test SMS
+                    </a>
+                </li>
+            </ul>
         </div>
 
-        <!-- Main Content -->
-        <div class="dashboard-content">
-            <!-- Stats Grid -->
-            <div class="stats-grid">
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-title">SMS Sent</div>
-                        <div class="stat-icon" style="background: #28a745;">📤</div>
-                    </div>
-                    <div class="stat-value" id="smsSent">0</div>
-                    <div class="stat-change" id="smsSentTrend"></div>
+        <!-- Main Dashboard Area -->
+        <div class="main-dashboard">
+            <!-- Header -->
+            <div class="dashboard-header">
+                <div class="header-left">
+                    <h1>Leeway AI Admin</h1>
+                    <span>Super Admin Portal</span>
                 </div>
-
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-title">SMS Received</div>
-                        <div class="stat-icon" style="background: #17a2b8;">📥</div>
+                <div class="header-right">
+                    <div class="user-info">
+                        <div class="user-avatar" id="userAvatar">A</div>
+                        <div class="user-details">
+                            <div class="user-name" id="userName">Admin</div>
+                            <div class="user-role" id="userRole">Administrator</div>
+                        </div>
                     </div>
-                    <div class="stat-value" id="smsReceived">0</div>
-                    <div class="stat-change" id="smsReceivedTrend"></div>
-                </div>
-
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-title">Active Conversations</div>
-                        <div class="stat-icon" style="background: #ffc107;">💬</div>
-                    </div>
-                    <div class="stat-value" id="activeConversations">0</div>
-                    <div class="stat-change" id="activeConversationsTrend"></div>
-                </div>
-
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-title">AI Queries Today</div>
-                        <div class="stat-icon" style="background: #6f42c1;">🤖</div>
-                    </div>
-                    <div class="stat-value" id="aiQueries">0</div>
-                    <div class="stat-change" id="aiQueriesTrend"></div>
+                    <button class="logout-btn" id="logoutBtn">Logout</button>
                 </div>
             </div>
 
-            <!-- Content Grid -->
-            <div class="content-grid">
-                <!-- Main Content -->
-                <div class="main-content">
-                    <!-- SMS History Section -->
-                    <div class="content-section">
-                        <div class="content-header">
-                            <div class="content-title">SMS History</div>
-                            <div class="header-actions">
-                                <button class="refresh-btn" id="refreshSMS">Refresh</button>
-                                <button class="export-btn" id="exportSMS">Export</button>
-                            </div>
+            <!-- Main Content -->
+            <div class="dashboard-container">
+                <!-- Stats Grid -->
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <div class="stat-title">SMS Sent</div>
+                            <div class="stat-icon" style="background: #28a745;">📤</div>
                         </div>
-                        
-                        <!-- SMS Search/Filter -->
-                        <div class="sms-filters">
-                            <div class="filter-row">
-                                <div class="filter-group">
-                                    <label for="phoneFilter">Phone Number:</label>
-                                    <input type="text" id="phoneFilter" placeholder="+254712345678">
-                                </div>
-                                <div class="filter-group">
-                                    <label for="statusFilter">Status:</label>
-                                    <select id="statusFilter">
-                                        <option value="">All Status</option>
-                                        <option value="pending">Pending</option>
-                                        <option value="sent">Sent</option>
-                                        <option value="delivered">Delivered</option>
-                                        <option value="failed">Failed</option>
-                                        <option value="queued">Queued</option>
-                                    </select>
-                                </div>
-                                <div class="filter-group">
-                                    <label for="directionFilter">Direction:</label>
-                                    <select id="directionFilter">
-                                        <option value="">All</option>
-                                        <option value="inbound">Inbound</option>
-                                        <option value="outbound">Outbound</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="filter-row">
-                                <div class="filter-group">
-                                    <label for="startDate">Start Date:</label>
-                                    <input type="date" id="startDate">
-                                </div>
-                                <div class="filter-group">
-                                    <label for="endDate">End Date:</label>
-                                    <input type="date" id="endDate">
-                                </div>
-                                <div class="filter-group">
-                                    <button class="search-btn" id="searchSMS">Search</button>
-                                    <button class="clear-btn" id="clearSMS">Clear</button>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- SMS Messages Table -->
-                        <div class="sms-table-container">
-                            <table class="sms-table" id="smsTable">
-                                <thead>
-                                    <tr>
-                                        <th>Phone Number</th>
-                                        <th>Message</th>
-                                        <th>Direction</th>
-                                        <th>Status</th>
-                                        <th>Provider</th>
-                                        <th>Cost</th>
-                                        <th>Date</th>
-                                        <th>Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="smsTableBody">
-                                    <!-- SMS messages will be loaded here -->
-                                </tbody>
-                            </table>
-                            
-                            <!-- Pagination -->
-                            <div class="pagination" id="smsPagination">
-                                <button class="pagination-btn" id="prevPage">Previous</button>
-                                <span class="page-info" id="pageInfo">Page 1 of 1</span>
-                                <button class="pagination-btn" id="nextPage">Next</button>
-                            </div>
-                        </div>
+                        <div class="stat-value" id="smsSent">0</div>
+                        <div class="stat-change" id="smsSentTrend"></div>
                     </div>
 
-                    <!-- Recent Activity Section -->
-                    <div class="content-section">
-                        <div class="content-header">
-                            <div class="content-title">Recent Activity</div>
-                            <button class="refresh-btn" id="refreshActivity">Refresh</button>
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <div class="stat-title">SMS Received</div>
+                            <div class="stat-icon" style="background: #17a2b8;">📥</div>
                         </div>
-                        <div class="content-body">
-                            <ul class="activity-list" id="activityList">
-                                <!-- Activity items will be loaded here -->
-                            </ul>
+                        <div class="stat-value" id="smsReceived">0</div>
+                        <div class="stat-change" id="smsReceivedTrend"></div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <div class="stat-title">Active Conversations</div>
+                            <div class="stat-icon" style="background: #ffc107;">💬</div>
                         </div>
+                        <div class="stat-value" id="activeConversations">0</div>
+                        <div class="stat-change" id="activeConversationsTrend"></div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-header">
+                            <div class="stat-title">AI Queries Today</div>
+                            <div class="stat-icon" style="background: #6f42c1;">🤖</div>
+                        </div>
+                        <div class="stat-value" id="aiQueries">0</div>
+                        <div class="stat-change" id="aiQueriesTrend"></div>
                     </div>
                 </div>
 
-                <!-- Sidebar -->
-                <div class="sidebar">
-                    <div class="sidebar-header">
-                        <div class="sidebar-title">System Health</div>
-                    </div>
-                    <div class="sidebar-body">
-                        <div class="health-status">
-                            <div class="status-indicator" id="systemStatus"></div>
-                            <div class="status-text" id="systemStatusText">System Healthy</div>
+                <!-- Content Grid -->
+                <div class="content-grid">
+                    <!-- Main Content -->
+                    <div class="main-content">
+                        <!-- SMS History Section -->
+                        <div class="content-section">
+                            <div class="content-header">
+                                <div class="content-title">SMS History</div>
+                                <div class="header-actions">
+                                    <button class="refresh-btn" id="refreshSMS">Refresh</button>
+                                    <button class="export-btn" id="exportSMS">Export</button>
+                                </div>
+                            </div>
+                            
+                            <!-- SMS Search/Filter -->
+                            <div class="sms-filters">
+                                <div class="filter-row">
+                                    <div class="filter-group">
+                                        <label for="phoneFilter">Phone Number:</label>
+                                        <input type="text" id="phoneFilter" placeholder="+254712345678">
+                                    </div>
+                                    <div class="filter-group">
+                                        <label for="statusFilter">Status:</label>
+                                        <select id="statusFilter">
+                                            <option value="">All Status</option>
+                                            <option value="pending">Pending</option>
+                                            <option value="sent">Sent</option>
+                                            <option value="delivered">Delivered</option>
+                                            <option value="failed">Failed</option>
+                                            <option value="queued">Queued</option>
+                                        </select>
+                                    </div>
+                                    <div class="filter-group">
+                                        <label for="directionFilter">Direction:</label>
+                                        <select id="directionFilter">
+                                            <option value="">All</option>
+                                            <option value="inbound">Inbound</option>
+                                            <option value="outbound">Outbound</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="filter-row">
+                                    <div class="filter-group">
+                                        <label for="startDate">Start Date:</label>
+                                        <input type="date" id="startDate">
+                                    </div>
+                                    <div class="filter-group">
+                                        <label for="endDate">End Date:</label>
+                                        <input type="date" id="endDate">
+                                    </div>
+                                    <div class="filter-group">
+                                        <button class="search-btn" id="searchSMS">Search</button>
+                                        <button class="clear-btn" id="clearSMS">Clear</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- SMS Messages Table -->
+                            <div class="sms-table-container">
+                                <table class="sms-table" id="smsTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Phone Number</th>
+                                            <th>Message</th>
+                                            <th>Direction</th>
+                                            <th>Status</th>
+                                            <th>Provider</th>
+                                            <th>Cost</th>
+                                            <th>Date</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="smsTableBody">
+                                        <!-- SMS messages will be loaded here -->
+                                    </tbody>
+                                </table>
+                                
+                                <!-- Pagination -->
+                                <div class="pagination" id="smsPagination">
+                                    <button class="pagination-btn" id="prevPage">Previous</button>
+                                    <span class="page-info" id="pageInfo">Page 1 of 1</span>
+                                    <button class="pagination-btn" id="nextPage">Next</button>
+                                </div>
+                            </div>
                         </div>
 
-                        <div class="system-info">
-                            <div class="info-item">
-                                <span class="info-label">Uptime:</span>
-                                <span class="info-value" id="uptime">0h 0m</span>
+                        <!-- Recent Activity Section -->
+                        <div class="content-section">
+                            <div class="content-header">
+                                <div class="content-title">Recent Activity</div>
+                                <button class="refresh-btn" id="refreshActivity">Refresh</button>
                             </div>
-                            <div class="info-item">
-                                <span class="info-label">Memory Usage:</span>
-                                <span class="info-value" id="memoryUsage">0 MB</span>
+                            <div class="content-body">
+                                <ul class="activity-list" id="activityList">
+                                    <!-- Activity items will be loaded here -->
+                                </ul>
                             </div>
-                            <div class="info-item">
-                                <span class="info-label">CPU Usage:</span>
-                                <span class="info-value" id="cpuUsage">0%</span>
+                        </div>
+                    </div>
+
+                    <!-- Sidebar -->
+                    <div class="sidebar">
+                        <div class="sidebar-header">
+                            <div class="sidebar-title">System Health</div>
+                        </div>
+                        <div class="sidebar-body">
+                            <div class="health-status">
+                                <div class="status-indicator" id="systemStatus"></div>
+                                <div class="status-text" id="systemStatusText">System Healthy</div>
                             </div>
-                            <div class="info-item">
-                                <span class="info-label">Last Updated:</span>
-                                <span class="info-value" id="lastUpdated">-</span>
+
+                            <div class="system-info">
+                                <div class="info-item">
+                                    <span class="info-label">Uptime:</span>
+                                    <span class="info-value" id="uptime">0h 0m</span>
+                                </div>
+                                <div class="info-item">
+                                    <span class="info-label">Memory Usage:</span>
+                                    <span class="info-value" id="memoryUsage">0 MB</span>
+                                </div>
+                                <div class="info-item">
+                                    <span class="info-label">CPU Usage:</span>
+                                    <span class="info-value" id="cpuUsage">0%</span>
+                                </div>
+                                <div class="info-item">
+                                    <span class="info-label">Last Updated:</span>
+                                    <span class="info-value" id="lastUpdated">-</span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -204,5 +308,25 @@
     </div>
 
     <script src="/static/js/dashboard.js"></script>
+    <script>
+        // Navigation menu functionality
+        document.addEventListener('DOMContentLoaded', function() {
+            // Set active menu item based on current page
+            const currentPath = window.location.pathname;
+            const homeLink = document.getElementById('homeLink');
+            const testSmsLink = document.getElementById('testSmsLink');
+            
+            // Remove active class from all links
+            homeLink.classList.remove('active');
+            testSmsLink.classList.remove('active');
+            
+            // Add active class to current page
+            if (currentPath === '/admin/dashboard' || currentPath === '/admin/') {
+                homeLink.classList.add('active');
+            } else if (currentPath === '/admin/webhook-tester') {
+                testSmsLink.classList.add('active');
+            }
+        });
+    </script>
 </body>
 </html> 

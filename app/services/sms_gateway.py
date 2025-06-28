@@ -112,6 +112,75 @@ class BaseSMSProvider(ABC):
         return segments
 
 
+class TestSMSProvider(BaseSMSProvider):
+    """Test SMS provider that logs messages instead of sending them."""
+    
+    def __init__(self):
+        super().__init__("test")
+        self.sent_messages = []  # Store test messages for admin dashboard
+    
+    async def send_sms(self, phone_number: str, message: str, **kwargs) -> SMSResponse:
+        """Log SMS message instead of sending (for testing)."""
+        try:
+            phone_number = self.validate_phone_number(phone_number)
+            
+            # Create test message record
+            test_message = {
+                "phone_number": phone_number,
+                "message": message,
+                "timestamp": datetime.now(timezone.utc),
+                "provider": self.provider_name,
+                "message_id": f"test_{datetime.now(timezone.utc).timestamp()}",
+                "metadata": kwargs
+            }
+            
+            # Store in memory for admin dashboard access
+            self.sent_messages.append(test_message)
+            
+            # Keep only last 100 messages to prevent memory bloat
+            if len(self.sent_messages) > 100:
+                self.sent_messages = self.sent_messages[-100:]
+            
+            logger.info(f"[TEST MODE] SMS would be sent to {phone_number}: {message[:50]}...")
+            
+            return SMSResponse(
+                success=True,
+                message_id=test_message["message_id"],
+                cost=0.0,  # Test messages are free
+                status=SMSDeliveryStatus.SENT,
+                provider_response={"test_mode": True, "message": test_message}
+            )
+            
+        except Exception as e:
+            log_error(e, {"provider": self.provider_name, "phone": phone_number})
+            return SMSResponse(
+                success=False,
+                error_message=str(e),
+                status=SMSDeliveryStatus.FAILED
+            )
+    
+    async def check_balance(self) -> Dict[str, Any]:
+        """Return test balance information."""
+        return {
+            "success": True,
+            "balance": "∞",  # Infinite test credits
+            "currency": "TEST",
+            "provider": self.provider_name
+        }
+    
+    async def get_delivery_status(self, message_id: str) -> SMSDeliveryStatus:
+        """Return test delivery status."""
+        return SMSDeliveryStatus.DELIVERED
+    
+    def get_test_messages(self) -> List[Dict[str, Any]]:
+        """Get stored test messages for admin dashboard."""
+        return self.sent_messages.copy()
+    
+    def clear_test_messages(self):
+        """Clear stored test messages."""
+        self.sent_messages.clear()
+
+
 class AfricasTalkingSMSProvider(BaseSMSProvider):
     """Africa's Talking SMS provider implementation."""
     
@@ -424,10 +493,23 @@ class SMSGatewayService:
         except Exception as e:
             logger.warning(f"Failed to initialize Twilio: {e}")
         
+        # Always initialize test provider for admin dashboard testing
+        try:
+            self.providers["test"] = TestSMSProvider()
+            logger.info("Test SMS provider initialized")
+        except Exception as e:
+            logger.warning(f"Failed to initialize Test provider: {e}")
+        
         if not self.providers:
             raise RuntimeError("No SMS providers could be initialized")
         
         logger.info(f"SMS Gateway initialized with providers: {list(self.providers.keys())}")
+    
+    def get_test_provider(self) -> Optional[TestSMSProvider]:
+        """Get the test SMS provider for admin dashboard access."""
+        if "test" in self.providers:
+            return self.providers["test"]
+        return None
     
     async def send_sms(self, phone_number: str, message: str, 
                       retry_on_failure: bool = True, **kwargs) -> SMSResponse:

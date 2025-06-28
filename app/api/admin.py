@@ -45,6 +45,16 @@ async def admin_dashboard():
         return HTMLResponse(content="<h1>Admin Dashboard</h1><p>Dashboard not found</p>")
 
 
+@router.get("/webhook-tester", response_class=HTMLResponse)
+async def webhook_tester_page():
+    """Serve webhook tester page."""
+    try:
+        with open("static/admin/webhook-tester.html", "r") as f:
+            return HTMLResponse(content=f.read())
+    except FileNotFoundError:
+        return HTMLResponse(content="<h1>Webhook Tester</h1><p>Webhook tester page not found</p>")
+
+
 @router.post("/auth/login")
 async def admin_login(form_data: OAuth2PasswordRequestForm = Depends()):
     """Admin login endpoint."""
@@ -666,4 +676,295 @@ async def get_sms_message(provider_message_id: str, current_user: AdminUser = De
     doc = await messages.find_one({"provider_message_id": provider_message_id})
     if not doc:
         return {"success": False, "error": "SMS message not found"}
-    return {"success": True, "data": SMSMessage(**doc).dict()} 
+    return {"success": True, "data": SMSMessage(**doc).dict()}
+
+
+# Test Mode Management Endpoints
+@router.get("/api/test/credits/{phone_number}")
+async def get_test_credits(
+    phone_number: str, 
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Get test credits for a phone number."""
+    try:
+        # Normalize phone number
+        if not phone_number.startswith('+'):
+            phone_number = '+' + phone_number
+        
+        # Get test credits from cost tracker
+        user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+        credits = await cost_tracker.get_user_credits(user_id)
+        
+        return {
+            "phone_number": phone_number,
+            "user_id": user_id,
+            "credits": credits,
+            "is_test_mode": True
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting test credits: {e}")
+        raise HTTPException(status_code=500, detail="Failed to get test credits")
+
+
+@router.put("/api/test/credits/{phone_number}")
+async def set_test_credits(
+    phone_number: str,
+    credits: float = Query(..., ge=0),
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Set test credits for a phone number."""
+    try:
+        # Normalize phone number
+        if not phone_number.startswith('+'):
+            phone_number = '+' + phone_number
+        
+        # Set test credits in cost tracker
+        user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+        await cost_tracker.set_user_credits(user_id, credits)
+        
+        logger.info(f"Test credits set for {phone_number}: {credits} by {current_user.username}")
+        
+        return {
+            "phone_number": phone_number,
+            "user_id": user_id,
+            "credits": credits,
+            "is_test_mode": True,
+            "message": f"Test credits set to {credits}"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error setting test credits: {e}")
+        raise HTTPException(status_code=500, detail="Failed to set test credits")
+
+
+@router.post("/api/test/credits/{phone_number}/simulate-purchase")
+async def simulate_test_purchase(
+    phone_number: str,
+    purchase_amount: float = Query(..., gt=0),
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Simulate a credit purchase for testing."""
+    try:
+        # Normalize phone number
+        if not phone_number.startswith('+'):
+            phone_number = '+' + phone_number
+        
+        user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+        
+        # Get current credits
+        current_credits = await cost_tracker.get_user_credits(user_id)
+        
+        # Add purchase amount
+        new_credits = current_credits + purchase_amount
+        await cost_tracker.set_user_credits(user_id, new_credits)
+        
+        # Log the purchase event
+        await cost_tracker.log_cost_event(
+            user_id=user_id,
+            event_type="purchase",
+            amount=purchase_amount,
+            description=f"Test purchase simulation by {current_user.username}",
+            metadata={
+                "phone_number": phone_number,
+                "previous_credits": current_credits,
+                "new_credits": new_credits,
+                "is_test_mode": True
+            }
+        )
+        
+        logger.info(f"Test purchase simulated for {phone_number}: +{purchase_amount} credits by {current_user.username}")
+        
+        return {
+            "phone_number": phone_number,
+            "user_id": user_id,
+            "purchase_amount": purchase_amount,
+            "previous_credits": current_credits,
+            "new_credits": new_credits,
+            "is_test_mode": True,
+            "message": f"Test purchase of {purchase_amount} credits successful"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error simulating test purchase: {e}")
+        raise HTTPException(status_code=500, detail="Failed to simulate purchase")
+
+
+@router.post("/api/test/credits/{phone_number}/simulate-expiry")
+async def simulate_test_expiry(
+    phone_number: str,
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Simulate credit expiry for testing."""
+    try:
+        # Normalize phone number
+        if not phone_number.startswith('+'):
+            phone_number = '+' + phone_number
+        
+        user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+        
+        # Get current credits
+        current_credits = await cost_tracker.get_user_credits(user_id)
+        
+        # Set credits to 0 (expired)
+        await cost_tracker.set_user_credits(user_id, 0.0)
+        
+        # Log the expiry event
+        await cost_tracker.log_cost_event(
+            user_id=user_id,
+            event_type="expiry",
+            amount=current_credits,
+            description=f"Test credit expiry simulation by {current_user.username}",
+            metadata={
+                "phone_number": phone_number,
+                "previous_credits": current_credits,
+                "is_test_mode": True
+            }
+        )
+        
+        logger.info(f"Test credit expiry simulated for {phone_number} by {current_user.username}")
+        
+        return {
+            "phone_number": phone_number,
+            "user_id": user_id,
+            "previous_credits": current_credits,
+            "new_credits": 0.0,
+            "is_test_mode": True,
+            "message": f"Test credit expiry simulated - credits reduced from {current_credits} to 0"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error simulating test expiry: {e}")
+        raise HTTPException(status_code=500, detail="Failed to simulate expiry")
+
+
+@router.get("/api/test/messages")
+async def get_test_messages(
+    phone_number: str = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Get test SMS messages from the test provider."""
+    try:
+        from ..services.sms_gateway import sms_gateway
+        
+        test_provider = sms_gateway.get_test_provider()
+        if not test_provider:
+            raise HTTPException(status_code=404, detail="Test provider not available")
+        
+        messages = test_provider.get_test_messages()
+        
+        # Filter by phone number if provided
+        if phone_number:
+            if not phone_number.startswith('+'):
+                phone_number = '+' + phone_number
+            messages = [msg for msg in messages if msg["phone_number"] == phone_number]
+        
+        # Limit results
+        messages = messages[-limit:] if limit else messages
+        
+        return {
+            "messages": messages,
+            "total_count": len(messages),
+            "is_test_mode": True
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting test messages: {e}")
+        raise HTTPException(status_code=500, detail="Failed to get test messages")
+
+
+@router.delete("/api/test/messages")
+async def clear_test_messages(
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Clear all test SMS messages."""
+    try:
+        from ..services.sms_gateway import sms_gateway
+        
+        test_provider = sms_gateway.get_test_provider()
+        if not test_provider:
+            raise HTTPException(status_code=404, detail="Test provider not available")
+        
+        test_provider.clear_test_messages()
+        
+        logger.info(f"Test messages cleared by {current_user.username}")
+        
+        return {
+            "message": "Test messages cleared successfully",
+            "is_test_mode": True
+        }
+        
+    except Exception as e:
+        logger.error(f"Error clearing test messages: {e}")
+        raise HTTPException(status_code=500, detail="Failed to clear test messages")
+
+
+@router.post("/api/test/webhook")
+async def send_test_webhook(
+    provider: str = Query(..., regex="^(twilio|africas_talking)$"),
+    phone_number: str = Query(...),
+    message: str = Query(...),
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Send a test webhook to simulate incoming SMS."""
+    try:
+        # Normalize phone number
+        if not phone_number.startswith('+'):
+            phone_number = '+' + phone_number
+        
+        # Prepare webhook data based on provider
+        if provider == "twilio":
+            webhook_data = {
+                "From": phone_number,
+                "Body": message,
+                "MessageSid": f"test_sid_{datetime.now(timezone.utc).timestamp()}",
+                "AccountSid": "test_account_sid",
+                "To": "+1234567890"
+            }
+            webhook_url = "/api/v1/webhooks/sms/twilio"
+        else:  # africas_talking
+            webhook_data = {
+                "from": phone_number,
+                "text": message,
+                "id": f"test_id_{datetime.now(timezone.utc).timestamp()}",
+                "linkId": "test_link_id",
+                "date": datetime.now(timezone.utc).isoformat(),
+                "to": "12345"
+            }
+            webhook_url = "/api/v1/webhooks/sms/at"
+        
+        # Send test webhook with admin test header
+        import httpx
+        
+        base_url = f"http://localhost:{settings.application.port}"
+        headers = {"X-Admin-Test": "true"}
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{base_url}{webhook_url}",
+                data=webhook_data,
+                headers=headers
+            )
+        
+        if response.status_code == 200:
+            logger.info(f"Test webhook sent successfully: {provider} -> {phone_number} by {current_user.username}")
+            
+            return {
+                "success": True,
+                "provider": provider,
+                "phone_number": phone_number,
+                "message": message,
+                "webhook_response": response.text,
+                "is_test_mode": True
+            }
+        else:
+            logger.error(f"Test webhook failed: {response.status_code} - {response.text}")
+            raise HTTPException(
+                status_code=500, 
+                detail=f"Test webhook failed: {response.status_code}"
+            )
+        
+    except Exception as e:
+        logger.error(f"Error sending test webhook: {e}")
+        raise HTTPException(status_code=500, detail="Failed to send test webhook") 

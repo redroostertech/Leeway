@@ -27,34 +27,7 @@ class AdminService:
     def __init__(self):
         self.sessions: Dict[str, AdminSession] = {}
         self.users: Dict[str, AdminUser] = {}
-        # self._initialize_default_users()
-    
-    def _initialize_default_users(self):
-        """Initialize default admin users if they don't exist."""
-        # Get admin credentials from environment variables
-        admin_password = os.getenv("ADMIN_PASSWORD", "admin123")
-        super_admin_password = os.getenv("SUPER_ADMIN_PASSWORD", "superadmin123")
-        
-        # Hash passwords using bcrypt
-        admin_password_hash = self._hash_password(admin_password)
-        super_admin_password_hash = self._hash_password(super_admin_password)
-        
-        self.users = {
-            "admin_west": AdminUser(
-                username="admin_west",
-                email="admin@leeway.ai",
-                role=AdminRole.ADMIN,
-                password_hash=admin_password_hash
-            ),
-            "admin_vanpelt": AdminUser(
-                username="admin_vanpelt", 
-                email="superadmin@leeway.ai",
-                role=AdminRole.SUPER_ADMIN,
-                password_hash=super_admin_password_hash
-            )
-        }
-        logger.info("Admin users initialized")
-    
+
     def _hash_password(self, password: str) -> str:
         """Hash password using bcrypt."""
         salt = bcrypt.gensalt()
