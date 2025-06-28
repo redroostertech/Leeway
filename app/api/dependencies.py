@@ -6,8 +6,8 @@ Provides common dependencies for authentication, rate limiting, and validation.
 import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
-from fastapi import HTTPException, Depends, Request
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import HTTPException, Depends, Request, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, OAuth2PasswordBearer
 import redis.asyncio as redis
 
 from ..core.config import settings
@@ -19,6 +19,9 @@ security = HTTPBearer(auto_error=False)
 
 # Redis client for rate limiting
 rate_limit_redis: Optional[redis.Redis] = None
+
+# Dummy OAuth2 scheme for demonstration; replace with your real admin login endpoint
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/admin/login")
 
 
 async def get_redis_client() -> redis.Redis:
@@ -55,6 +58,17 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     except Exception as e:
         log_error(e, {"operation": "get_current_user"})
         raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+
+
+def get_current_admin_user(token: str = Depends(oauth2_scheme)):
+    # TODO: Replace with real JWT validation and admin user lookup
+    if not token or token != "admin-token":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing admin credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return {"username": "admin"}
 
 
 class RateLimiter:

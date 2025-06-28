@@ -7,7 +7,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Union
 from enum import Enum
 from pydantic import BaseModel, Field, validator
-from pydantic.types import PyObjectId
+from ..models.base import PyObjectId
 
 from .base import BaseModelWithId
 
@@ -305,6 +305,56 @@ class DataRetentionPolicy(BaseModel):
                 "retention_period_days": 1,
                 "auto_delete": True,
                 "gdpr_compliant": True
+            }
+        }
+    }
+
+
+class CostEntry(BaseModel):
+    """Cost tracking entry for a user action or system event."""
+    id: Optional[PyObjectId] = Field(default_factory=PyObjectId, alias="_id")
+    user_id: Optional[str] = Field(None, description="User ID (anonymized or real)")
+    cost_type: str = Field(..., description="Type of cost (ai_query, sms_send, etc.)")
+    amount: float = Field(..., description="Cost amount in USD")
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional context for cost entry")
+
+    model_config = {
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
+        "json_schema_extra": {
+            "example": {
+                "user_id": "user_123",
+                "cost_type": "ai_query",
+                "amount": 0.05,
+                "timestamp": "2025-06-28T12:00:00Z",
+                "metadata": {"provider": "gemini-flash", "tokens": 100}
+            }
+        }
+    }
+
+
+class UsageMetrics(BaseModel):
+    """Aggregated usage and cost metrics for reporting and analytics."""
+    total_queries: int = Field(0, description="Total AI queries processed")
+    total_sms_sent: int = Field(0, description="Total SMS messages sent")
+    total_sms_received: int = Field(0, description="Total SMS messages received")
+    total_memory_operations: int = Field(0, description="Total memory operations performed")
+    total_cost: float = Field(0.0, description="Total cost in USD")
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    breakdown: Optional[Dict[str, Any]] = Field(default_factory=dict, description="Detailed breakdown by type/provider")
+
+    model_config = {
+        "arbitrary_types_allowed": True,
+        "json_schema_extra": {
+            "example": {
+                "total_queries": 100,
+                "total_sms_sent": 200,
+                "total_sms_received": 180,
+                "total_memory_operations": 50,
+                "total_cost": 12.34,
+                "timestamp": "2025-06-28T12:00:00Z",
+                "breakdown": {"ai_query": 8.00, "sms_send": 4.00, "memory_storage": 0.34}
             }
         }
     } 
