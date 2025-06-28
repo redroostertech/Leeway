@@ -13,8 +13,9 @@ from enum import Enum
 from ..core.config import settings
 from ..core.logging import logger
 from ..models.base import BaseModelWithId, PyObjectId, Field
-from ..models.analytics import CostEntry, UsageMetrics, CostEvent
+from ..models.analytics import CostEntry, UsageMetrics, CostEvent, UserCostLimit
 from motor.motor_asyncio import AsyncIOMotorClient
+import redis.asyncio as redis
 
 
 class CostType(str, Enum):
@@ -85,6 +86,8 @@ class CostTracker:
         self.mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
         self.db = self.mongo_client.sms_ai_service
         self.cost_events_collection = self.db.cost_events
+        self.user_limits_collection = self.db.user_cost_limits
+        self.redis = redis.from_url(settings.database.redis_url, decode_responses=True)
     
     async def initialize(self):
         """Initialize the cost tracker service."""
@@ -137,11 +140,71 @@ class CostTracker:
         logger.info(f"Memory cost estimate: {cost:.6f} for {operation}")
         return cost
     
+    async def get_user_limit(self, user_id: str) -> UserCostLimit:
+        # Try Redis first
+        key = f"user_limit:{user_id}"
+        cached = await self.redis.get(key)
+        if cached:
+            import json
+            return UserCostLimit(**json.loads(cached))
+        # Fallback to MongoDB
+        doc = await self.user_limits_collection.find_one({"user_id": user_id})
+        if doc:
+            limit = UserCostLimit(**doc)
+            await self.redis.set(key, limit.json(), ex=3600)  # cache for 1 hour
+            return limit
+        # Default limit if not set
+        limit = UserCostLimit(user_id=user_id)
+        await self.user_limits_collection.insert_one(limit.dict(by_alias=True))
+        await self.redis.set(key, limit.json(), ex=3600)
+        return limit
+
+    async def set_user_limit(self, user_id: str, daily_limit: float, monthly_limit: float, is_active: bool = True):
+        limit = UserCostLimit(user_id=user_id, daily_limit=daily_limit, monthly_limit=monthly_limit, is_active=is_active)
+        await self.user_limits_collection.update_one(
+            {"user_id": user_id},
+            {"$set": limit.dict(exclude={"id", "created_at"}, by_alias=True)},
+            upsert=True
+        )
+        await self.redis.set(f"user_limit:{user_id}", limit.json(), ex=3600)
+
+    async def get_user_usage(self, user_id: str, period: str) -> float:
+        # period: 'daily' or 'monthly'
+        now = datetime.now(timezone.utc)
+        if period == 'daily':
+            key = f"user_usage:{user_id}:{now.strftime('%Y%m%d')}"
+        else:
+            key = f"user_usage:{user_id}:{now.strftime('%Y%m')}"
+        usage = await self.redis.get(key)
+        return float(usage) if usage else 0.0
+
+    async def increment_user_usage(self, user_id: str, amount: float, period: str):
+        now = datetime.now(timezone.utc)
+        if period == 'daily':
+            key = f"user_usage:{user_id}:{now.strftime('%Y%m%d')}"
+            expire = 60*60*24*2  # 2 days
+        else:
+            key = f"user_usage:{user_id}:{now.strftime('%Y%m')}"
+            expire = 60*60*24*32  # 32 days
+        await self.redis.incrbyfloat(key, amount)
+        await self.redis.expire(key, expire)
+
     async def can_user_afford_query(self, user_id: str, estimated_cost: float) -> bool:
-        """Check if user can afford the estimated cost."""
-        # TODO: Implement user-specific limit checking from database
-        # For now, use global limits
-        return self.daily_usage["total_cost"] + estimated_cost <= self.user_daily_limit_usd
+        # Get user limits
+        limit = await self.get_user_limit(user_id)
+        if not limit.is_active:
+            return True
+        # Get usage
+        daily_usage = await self.get_user_usage(user_id, 'daily')
+        monthly_usage = await self.get_user_usage(user_id, 'monthly')
+        # Enforce limits
+        if (daily_usage + estimated_cost) > limit.daily_limit:
+            logger.warning(f"User {user_id} exceeded daily limit: {daily_usage + estimated_cost} > {limit.daily_limit}")
+            return False
+        if (monthly_usage + estimated_cost) > limit.monthly_limit:
+            logger.warning(f"User {user_id} exceeded monthly limit: {monthly_usage + estimated_cost} > {limit.monthly_limit}")
+            return False
+        return True
     
     async def can_afford_query(self, user_id: str, cost_per_query: float) -> bool:
         """Check if user can afford a query (legacy method)."""
@@ -225,6 +288,10 @@ class CostTracker:
             self.daily_usage["memory_operations"] += 1
         
         logger.info(f"Tracked cost: {amount:.4f} for {cost_type.value}")
+        
+        # Increment usage in Redis
+        await self.increment_user_usage(user_id, amount, 'daily')
+        await self.increment_user_usage(user_id, amount, 'monthly')
         
         # Log to MongoDB
         event = CostEvent(
