@@ -20,6 +20,7 @@ from .services.language_service import language_service
 from .services.sms_gateway import sms_gateway
 from .services.ai_router import ai_router
 from .services.auth_service import auth_service
+from .services.queue_processor import queue_processor
 
 
 # Startup and shutdown events
@@ -47,6 +48,12 @@ async def lifespan(app: FastAPI):
         # Initialize auth service (creates default admin users)
         await auth_service.initialize_default_users()
         
+        # Initialize queue processor
+        await queue_processor.initialize()
+        
+        # Start queue processing in background
+        asyncio.create_task(queue_processor.start_processing())
+        
         # Services are initialized in their constructors
         # but we can verify they're working
         logger.info(f"SMS providers available: {sms_gateway.get_available_providers()}")
@@ -58,6 +65,9 @@ async def lifespan(app: FastAPI):
         
         # Shutdown
         logger.info("Shutting down SMS-Based AI Chat Service...")
+        
+        # Stop queue processor
+        await queue_processor.stop_processing()
         
         # Cleanup tasks
         try:

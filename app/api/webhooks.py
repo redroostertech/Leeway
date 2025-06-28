@@ -26,6 +26,8 @@ from ..services.language_service import language_service
 from ..services.analytics_service import analytics_service, AnalyticsContext
 from ..services.cost_tracker import cost_tracker
 from ..services.consent_service import sms_consent_service
+from ..services.message_classifier import message_classifier, NextAction
+from ..services.queue_processor import queue_processor, AIProcessingRequest
 from .dependencies import get_current_user
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -37,7 +39,7 @@ class SMSProcessor:
     @staticmethod
     async def process_sms_message(phone_number: str, message_content: str, 
                                 provider: str, provider_data: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Process incoming SMS message through the full AI pipeline."""
+        """Process incoming SMS message through the new classification and queue system."""
         try:
             # Log incoming SMS
             log_sms_received(phone_number, message_content, provider)
@@ -45,167 +47,128 @@ class SMSProcessor:
             # Initialize services if needed
             if not language_service.initialized:
                 await language_service.initialize()
-            if not memory_manager.initialized:
-                await memory_manager.initialize()
-            if not analytics_service.initialized:
-                await analytics_service.initialize()
-            if not cost_tracker.initialized:
-                await cost_tracker.initialize()
+            if not queue_processor.connection:
+                await queue_processor.initialize()
             
             # Create or get user ID
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
-            # Check for consent/privacy commands first
-            consent_response = await sms_consent_service.handle_consent_request(
-                user_id, phone_number, message_content, "en"  # Language will be detected later
+            # Step 1: AI-powered message classification
+            classification_result = await message_classifier.classify_message(message_content, phone_number)
+            
+            # Update conversation context for interruption detection
+            message_classifier.update_conversation_context(phone_number, message_content, classification_result)
+            
+            # Log the classification result
+            logger.info(f"Message classification for {phone_number}: {classification_result.next_action} (confidence: {classification_result.confidence})")
+            
+            # Step 2: Log message to database
+            await SMSProcessor._log_message_to_database(
+                phone_number, message_content, provider, provider_data, classification_result
             )
             
-            if consent_response[1]:  # If it's a consent command
-                # Send consent response directly
-                await sms_gateway.send_sms(phone_number, consent_response[0])
+            # Step 3: Handle based on classification result
+            if classification_result.next_action in [NextAction.PROCESS_AI, NextAction.INTERRUPTION]:
+                # Send immediate "Thinking..." response (FREE - system feedback)
+                thinking_msg = "Thinking..."
+                if classification_result.detected_language == "sw":
+                    thinking_msg = "Nafikiria..."
                 
-                # Track consent interaction (minimal analytics)
-                await cost_tracker.record_sms_cost(user_id, provider, 1, 0.008, phone_number)
+                # Send thinking message for free (no cost tracking)
+                await SMSProcessor._send_free_sms(phone_number, thinking_msg, provider)
+                
+                # Process language detection
+                language_analysis = await language_service.process_sms_text(message_content)
+                
+                # Enqueue AI processing request
+                ai_request = AIProcessingRequest(
+                    user_id=user_id,
+                    phone_number=phone_number,
+                    original_message=message_content,
+                    normalized_message=language_analysis["normalized_text"],
+                    detected_language=language_analysis["detected_language"],
+                    provider=provider,
+                    provider_data=provider_data or {},
+                    classification_result=classification_result.__dict__,
+                    timestamp=datetime.now(timezone.utc),
+                    is_interruption=classification_result.is_interruption,
+                    previous_context=classification_result.previous_context
+                )
+                
+                await queue_processor.enqueue_ai_request(ai_request)
+                
+                return {
+                    "success": True,
+                    "phone_number": phone_number,
+                    "message_type": "ai_processing_queued",
+                    "classification": classification_result.__dict__,
+                    "thinking_sent": thinking_msg,
+                    "is_interruption": classification_result.is_interruption
+                }
+            
+            elif classification_result.next_action in [NextAction.PRIVACY_COMMAND, NextAction.CONSENT_COMMAND]:
+                # Handle privacy/consent commands immediately (FREE - system feedback)
+                consent_response = await sms_consent_service.handle_consent_request(
+                    user_id, phone_number, message_content, "en"
+                )
+                
+                await SMSProcessor._send_free_sms(phone_number, consent_response[0], provider)
                 
                 return {
                     "success": True,
                     "phone_number": phone_number,
                     "message_type": "consent_command",
-                    "response_sent": consent_response[0]
+                    "response_sent": consent_response[0],
+                    "classification": classification_result.__dict__
                 }
             
-            # Process language and extract context
-            language_analysis = await language_service.process_sms_text(message_content)
-            
-            # Build memory context
-            context = await memory_manager.build_context(
-                user_id=user_id,
-                phone_number=phone_number,
-                current_query=language_analysis["normalized_text"],
-                detected_language=language_analysis["detected_language"],
-                user_data={
-                    "location": language_analysis["locations_mentioned"][0] if language_analysis["locations_mentioned"] else None,
-                    "preferences": {"language": language_analysis["detected_language"]}
-                }
-            )
-            
-            # Get knowledge context for agricultural/local queries
-            knowledge_context = await memory_manager.get_knowledge_context(
-                language_analysis["normalized_text"],
-                context.location
-            )
-            
-            # Enhanced context for AI
-            ai_context = {
-                "language": language_analysis["detected_language"],
-                "location": context.location,
-                "occupation": context.occupation,
-                "query_type": language_analysis["query_type"],
-                "previous_queries": context.previous_queries,
-                "knowledge_context": knowledge_context,
-                "conversation_history": context.conversation_history[-3:] if context.conversation_history else []
-            }
-            
-            # Estimate AI cost before processing
-            estimated_tokens = len(language_analysis["normalized_text"].split()) * 2  # Rough estimate
-            estimated_ai_cost = await cost_tracker.estimate_ai_cost("gemini-flash", estimated_tokens)
-            
-            # Check if user can afford this query
-            if not await cost_tracker.can_user_afford_query(user_id, estimated_ai_cost):
-                # Send cost limit message
-                cost_limit_msg = "Daily cost limit reached. Please try again tomorrow."
-                if language_analysis["detected_language"] == "sw":
-                    cost_limit_msg = "Kikomo cha gharama ya leo kimefikia. Jaribu tena kesho."
+            elif classification_result.next_action == NextAction.SPAM:
+                # Handle spam - send minimal response (FREE - system feedback)
+                spam_msg = "Message not processed."
+                if classification_result.detected_language == "sw":
+                    spam_msg = "Ujumbe haujafanyiwa kazi."
                 
-                await sms_gateway.send_sms(phone_number, cost_limit_msg)
-                await cost_tracker.record_sms_cost(user_id, provider, 1, 0.008, phone_number)
+                await SMSProcessor._send_free_sms(phone_number, spam_msg, provider)
                 
                 return {
                     "success": True,
                     "phone_number": phone_number,
-                    "message_type": "cost_limit",
-                    "response_sent": cost_limit_msg
+                    "message_type": "spam",
+                    "response_sent": spam_msg,
+                    "classification": classification_result.__dict__
                 }
             
-            # Process through AI router with fallback
-            ai_response = await ai_router.process_with_fallback(
-                query=language_analysis["normalized_text"],
-                user_id=user_id,
-                detected_language=language_analysis["detected_language"],
-                context=ai_context
-            )
-            
-            if not ai_response.success:
-                # Fallback response
-                fallback_msg = "Sorry, I'm experiencing technical difficulties. Please try again later."
-                if language_analysis["detected_language"] == "sw":
-                    fallback_msg = "Samahani, nina shida za kiufundi. Tafadhali jaribu tena baadaye."
+            elif classification_result.next_action == NextAction.ERROR:
+                # Handle error cases (FREE - system feedback)
+                error_msg = "Sorry, I couldn't understand your message. Please try again."
+                if classification_result.detected_language == "sw":
+                    error_msg = "Samahani, sikuweza kuelewa ujumbe wako. Tafadhali jaribu tena."
                 
-                ai_response.content = fallback_msg
-                ai_response.success = True  # Mark as success for SMS sending
+                await SMSProcessor._send_free_sms(phone_number, error_msg, provider)
+                
+                return {
+                    "success": True,
+                    "phone_number": phone_number,
+                    "message_type": "error",
+                    "response_sent": error_msg,
+                    "classification": classification_result.__dict__
+                }
             
-            # Format response for SMS (160 character limit)
-            formatted_response = SMSProcessor.format_for_sms(
-                ai_response.content, 
-                language_analysis["detected_language"]
-            )
-            
-            # Send SMS response
-            sms_result = await sms_gateway.send_sms(phone_number, formatted_response)
-            
-            # Track costs
-            await cost_tracker.record_ai_cost(
-                user_id, ai_response.provider, 
-                estimated_tokens, ai_response.cost, 
-                language_analysis["query_type"]
-            )
-            
-            await cost_tracker.record_sms_cost(
-                user_id, provider, 1, 0.008, phone_number
-            )
-            
-            # Track analytics (if consent given)
-            analytics_context = AnalyticsContext(
-                user_id=user_id,
-                phone_number=phone_number,
-                session_id=context.session_id,
-                query=language_analysis["normalized_text"],
-                response=formatted_response,
-                ai_provider=ai_response.provider,
-                cost=ai_response.cost,
-                latency_ms=ai_response.latency_ms,
-                success=sms_result.success,
-                detected_language=language_analysis["detected_language"],
-                query_intent=language_analysis["query_type"],
-                location=context.location
-            )
-            
-            await analytics_service.track_user_activity(analytics_context)
-            
-            # Store interaction in memory
-            if ai_response.success:
-                await memory_manager.store_interaction(
-                    context=context,
-                    ai_response=formatted_response,
-                    ai_provider=ai_response.provider,
-                    cost=ai_response.cost,
-                    success=sms_result.success,
-                    latency_ms=ai_response.latency_ms
-                )
-            
-            return {
-                "success": True,
-                "phone_number": phone_number,
-                "original_message": message_content,
-                "processed_message": language_analysis["normalized_text"],
-                "detected_language": language_analysis["detected_language"],
-                "ai_provider": ai_response.provider,
-                "response_sent": formatted_response,
-                "sms_sent": sms_result.success,
-                "cost": ai_response.cost,
-                "latency_ms": ai_response.latency_ms,
-                "analytics_tracked": True
-            }
+            else:  # UNSUPPORTED
+                # Handle unsupported messages (FREE - system feedback)
+                unsupported_msg = "Sorry, this type of message is not supported."
+                if classification_result.detected_language == "sw":
+                    unsupported_msg = "Samahani, aina hii ya ujumbe haitengenezwi."
+                
+                await SMSProcessor._send_free_sms(phone_number, unsupported_msg, provider)
+                
+                return {
+                    "success": True,
+                    "phone_number": phone_number,
+                    "message_type": "unsupported",
+                    "response_sent": unsupported_msg,
+                    "classification": classification_result.__dict__
+                }
             
         except Exception as e:
             log_error(e, {
@@ -214,11 +177,10 @@ class SMSProcessor:
                 "provider": provider
             })
             
-            # Send error response
+            # Send error response (FREE - system feedback)
             error_msg = "Sorry, something went wrong. Please try again."
             try:
-                await sms_gateway.send_sms(phone_number, error_msg)
-                await cost_tracker.record_sms_cost(user_id, provider, 1, 0.008, phone_number)
+                await SMSProcessor._send_free_sms(phone_number, error_msg, provider)
             except:
                 pass  # Don't fail if error SMS fails
             
@@ -230,55 +192,59 @@ class SMSProcessor:
             }
     
     @staticmethod
-    def format_for_sms(content: str, language: str = "en") -> str:
-        """Format AI response for SMS constraints."""
-        # SMS limit (allow for some provider overhead)
-        max_length = 155
-        
-        if len(content) <= max_length:
-            return content
-        
-        # Truncate intelligently at sentence or word boundaries
-        if '. ' in content:
-            sentences = content.split('. ')
-            result = sentences[0]
-            for sentence in sentences[1:]:
-                if len(result + '. ' + sentence) <= max_length:
-                    result += '. ' + sentence
-                else:
-                    break
+    async def _send_free_sms(phone_number: str, message: str, provider: str):
+        """Send SMS for free (system feedback - no cost tracking)."""
+        try:
+            # Send directly without cost tracking
+            await sms_gateway.send_sms(phone_number, message)
+            logger.info(f"Free system SMS sent to {phone_number}: {message[:50]}...")
+        except Exception as e:
+            log_error(e, {"operation": "send_free_sms", "phone_number": phone_number})
+    
+    @staticmethod
+    async def _log_message_to_database(phone_number: str, message_content: str, 
+                                     provider: str, provider_data: Dict[str, Any], 
+                                     classification_result) -> None:
+        """Log incoming message to database with classification results."""
+        try:
+            mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+            db = mongo_client.sms_ai_service
+            messages = db.sms_messages
             
-            # Add period if not present
-            if not result.endswith('.'):
-                result += '.'
+            message_doc = {
+                "phone_number": phone_number,
+                "message_content": message_content,
+                "direction": "inbound",
+                "provider": provider,
+                "provider_data": provider_data or {},
+                "status": MessageStatus.RECEIVED,
+                "received_at": datetime.now(timezone.utc),
+                "classification": {
+                    "success": classification_result.success,
+                    "message": classification_result.message,
+                    "reasoning": classification_result.reasoning,
+                    "confidence": classification_result.confidence,
+                    "next_action": classification_result.next_action.value,
+                    "summary": classification_result.summary,
+                    "is_interruption": classification_result.is_interruption
+                },
+                "status_history": [{
+                    "status": "received",
+                    "timestamp": datetime.now(timezone.utc),
+                    "metadata": {
+                        "provider": provider,
+                        "classification": classification_result.__dict__
+                    }
+                }]
+            }
             
-            # Add continuation indicator
-            if len(result) < len(content):
-                if language == "sw":
-                    result = result.rstrip('.') + "... (Tuma 'MORE' kwa maelezo zaidi)"
-                else:
-                    result = result.rstrip('.') + "... (Text 'MORE' for details)"
-                
-                # Check if it still fits
-                if len(result) > max_length:
-                    result = content[:max_length-3] + "..."
+            await messages.insert_one(message_doc)
+            logger.info(f"Message logged to database for {phone_number}")
             
-            return result
-        else:
-            # No sentences, truncate at word boundary
-            words = content.split()
-            result = ""
-            
-            for word in words:
-                if len(result + " " + word) <= max_length - 3:  # Leave room for "..."
-                    result += (" " + word) if result else word
-                else:
-                    break
-            
-            if len(result) < len(content):
-                result += "..."
-            
-            return result
+        except Exception as e:
+            log_error(e, {"operation": "log_message_to_database", "phone_number": phone_number})
+            # Don't fail the main process if logging fails
+            pass
 
 
 def verify_africas_talking_signature(request_body: bytes, signature: str) -> bool:
@@ -351,19 +317,95 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
         if not phone_number.startswith('+'):
             phone_number = '+' + phone_number
         
-        # Process SMS in background
-        background_tasks.add_task(
-            SMSProcessor.process_sms_message,
-            phone_number=phone_number,
-            message_content=message_content,
-            provider="africas_talking",
-            provider_data={
+        # Classify the message to determine next action
+        classification_result = await message_classifier.classify_message(
+            phone_number, message_content
+        )
+        
+        # Log the incoming message
+        await SMSProcessor._log_message_to_database(
+            phone_number, message_content, "africas_talking", 
+            {
                 "message_id": message_id,
                 "linkId": form_data.get("linkId", ""),
                 "date": form_data.get("date", ""),
                 "to": form_data.get("to", "")
-            }
+            },
+            classification_result
         )
+        
+        # Handle different message types based on classification
+        if classification_result.next_action == NextAction.PROCESS_AI:
+            # Send immediate "Thinking..." feedback (FREE - system message)
+            thinking_msg = "Thinking..."
+            if classification_result.detected_language == "sw":
+                thinking_msg = "Nafikiria..."
+            
+            await SMSProcessor._send_free_sms(phone_number, thinking_msg, "africas_talking")
+            
+            # Enqueue AI processing request
+            ai_request = AIProcessingRequest(
+                phone_number=phone_number,
+                message_content=message_content,
+                provider="africas_talking",
+                provider_data={
+                    "message_id": message_id,
+                    "linkId": form_data.get("linkId", ""),
+                    "date": form_data.get("date", ""),
+                    "to": form_data.get("to", "")
+                },
+                classification_result=classification_result
+            )
+            
+            await queue_processor.enqueue_ai_request(ai_request)
+            
+            return "SMS received successfully"
+            
+        elif classification_result.next_action == NextAction.INTERRUPTION:
+            # Send immediate interruption notification (FREE - system message)
+            interruption_msg = "Interrupting previous message..."
+            if classification_result.detected_language == "sw":
+                interruption_msg = "Kukatiza ujumbe uliotangulia..."
+            
+            await SMSProcessor._send_free_sms(phone_number, interruption_msg, "africas_talking")
+            
+            # Enqueue AI processing request (will cancel previous)
+            ai_request = AIProcessingRequest(
+                phone_number=phone_number,
+                message_content=message_content,
+                provider="africas_talking",
+                provider_data={
+                    "message_id": message_id,
+                    "linkId": form_data.get("linkId", ""),
+                    "date": form_data.get("date", ""),
+                    "to": form_data.get("to", "")
+                },
+                classification_result=classification_result
+            )
+            
+            await queue_processor.enqueue_ai_request(ai_request)
+            
+            return "SMS received successfully"
+            
+        elif classification_result.next_action in [NextAction.PRIVACY_COMMAND, NextAction.CONSENT_COMMAND]:
+            # Handle privacy/consent commands immediately (FREE - system feedback)
+            consent_response = await sms_consent_service.handle_consent_request(
+                None, phone_number, message_content, classification_result.detected_language
+            )
+            
+            await SMSProcessor._send_free_sms(phone_number, consent_response[0], "africas_talking")
+            
+            return "SMS received successfully"
+            
+        elif classification_result.next_action == NextAction.SPAM:
+            # Handle spam - send minimal response (FREE - system feedback)
+            spam_msg = "Message not processed."
+            if classification_result.detected_language == "sw":
+                spam_msg = "Ujumbe haujafanyiwa kazi."
+            
+            await SMSProcessor._send_free_sms(phone_number, spam_msg, "africas_talking")
+            
+            return "SMS received successfully"
         
         # Return success response (required by Africa's Talking)
         return "SMS received successfully"
