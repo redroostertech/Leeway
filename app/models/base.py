@@ -153,6 +153,12 @@ class SMSMessage(BaseModelWithId):
     sent_at: Optional[datetime] = Field(None, description="When message was sent")
     delivered_at: Optional[datetime] = Field(None, description="When message was delivered")
     
+    # Enhanced delivery status
+    delivery_status_code: Optional[str] = Field(None, description="Provider-specific status code")
+    delivery_error_code: Optional[str] = Field(None, description="Error code if delivery failed")
+    delivery_error_message: Optional[str] = Field(None, description="Human-readable error message")
+    delivery_attempts: int = Field(0, description="Number of delivery attempts")
+    
     # Cost tracking
     cost: Optional[float] = Field(None, description="Cost of sending message")
     
@@ -160,8 +166,12 @@ class SMSMessage(BaseModelWithId):
     user_id: Optional[PyObjectId] = Field(None, description="Associated user ID")
     session_id: Optional[str] = Field(None, description="SMS session ID")
     
-    # Metadata
+    # Enhanced metadata for granular delivery status
     metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional metadata")
+    provider_metadata: Dict[str, Any] = Field(default_factory=dict, description="Provider-specific metadata")
+    
+    # Delivery history (for tracking status changes)
+    status_history: List[Dict[str, Any]] = Field(default_factory=list, description="History of status changes")
     
     @validator("message_content")
     def validate_message_length(cls, v):
@@ -170,6 +180,19 @@ class SMSMessage(BaseModelWithId):
             raise ValueError("Message too long for SMS")
         return v
     
+    def add_status_update(self, new_status: str, timestamp: Optional[datetime] = None, metadata: Optional[Dict[str, Any]] = None):
+        """Add a status update to the history."""
+        if timestamp is None:
+            timestamp = datetime.now(timezone.utc)
+        
+        self.status_history.append({
+            "status": new_status,
+            "timestamp": timestamp,
+            "metadata": metadata or {}
+        })
+        self.status = MessageStatus(new_status)
+        self.updated_at = timestamp
+    
     model_config = {
         "json_schema_extra": {
             "example": {
@@ -177,7 +200,9 @@ class SMSMessage(BaseModelWithId):
                 "message_content": "Maize price in Nairobi?",
                 "direction": "inbound",
                 "provider": "africas_talking",
-                "status": "delivered"
+                "status": "delivered",
+                "delivery_status_code": "DELIVRD",
+                "cost": 0.02
             }
         }
     }

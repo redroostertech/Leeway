@@ -14,11 +14,12 @@ import uvicorn
 
 from .core.config import settings
 from .core.logging import logger, log_error, setup_standard_logging
-from .api import webhooks, health, admin
+from .api import webhooks, health, admin, user
 from .services.memory_manager import memory_manager
 from .services.language_service import language_service
 from .services.sms_gateway import sms_gateway
 from .services.ai_router import ai_router
+from .services.auth_service import auth_service
 
 
 # Startup and shutdown events
@@ -42,6 +43,9 @@ async def lifespan(app: FastAPI):
         
         # Initialize memory management
         await memory_manager.initialize()
+        
+        # Initialize auth service (creates default admin users)
+        await auth_service.initialize_default_users()
         
         # Services are initialized in their constructors
         # but we can verify they're working
@@ -183,6 +187,7 @@ async def log_requests(request: Request, call_next):
 app.include_router(webhooks.router, prefix="/api/v1")
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(admin.router)
+app.include_router(user.router)
 
 # Mount static files
 app.mount("/static", StaticFiles(directory="static"), name="static")

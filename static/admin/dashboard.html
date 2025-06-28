@@ -72,14 +72,99 @@
             <div class="content-grid">
                 <!-- Main Content -->
                 <div class="main-content">
-                    <div class="content-header">
-                        <div class="content-title">Recent Activity</div>
-                        <button class="refresh-btn" id="refreshActivity">Refresh</button>
+                    <!-- SMS History Section -->
+                    <div class="content-section">
+                        <div class="content-header">
+                            <div class="content-title">SMS History</div>
+                            <div class="header-actions">
+                                <button class="refresh-btn" id="refreshSMS">Refresh</button>
+                                <button class="export-btn" id="exportSMS">Export</button>
+                            </div>
+                        </div>
+                        
+                        <!-- SMS Search/Filter -->
+                        <div class="sms-filters">
+                            <div class="filter-row">
+                                <div class="filter-group">
+                                    <label for="phoneFilter">Phone Number:</label>
+                                    <input type="text" id="phoneFilter" placeholder="+254712345678">
+                                </div>
+                                <div class="filter-group">
+                                    <label for="statusFilter">Status:</label>
+                                    <select id="statusFilter">
+                                        <option value="">All Status</option>
+                                        <option value="pending">Pending</option>
+                                        <option value="sent">Sent</option>
+                                        <option value="delivered">Delivered</option>
+                                        <option value="failed">Failed</option>
+                                        <option value="queued">Queued</option>
+                                    </select>
+                                </div>
+                                <div class="filter-group">
+                                    <label for="directionFilter">Direction:</label>
+                                    <select id="directionFilter">
+                                        <option value="">All</option>
+                                        <option value="inbound">Inbound</option>
+                                        <option value="outbound">Outbound</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="filter-row">
+                                <div class="filter-group">
+                                    <label for="startDate">Start Date:</label>
+                                    <input type="date" id="startDate">
+                                </div>
+                                <div class="filter-group">
+                                    <label for="endDate">End Date:</label>
+                                    <input type="date" id="endDate">
+                                </div>
+                                <div class="filter-group">
+                                    <button class="search-btn" id="searchSMS">Search</button>
+                                    <button class="clear-btn" id="clearSMS">Clear</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- SMS Messages Table -->
+                        <div class="sms-table-container">
+                            <table class="sms-table" id="smsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Phone Number</th>
+                                        <th>Message</th>
+                                        <th>Direction</th>
+                                        <th>Status</th>
+                                        <th>Provider</th>
+                                        <th>Cost</th>
+                                        <th>Date</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="smsTableBody">
+                                    <!-- SMS messages will be loaded here -->
+                                </tbody>
+                            </table>
+                            
+                            <!-- Pagination -->
+                            <div class="pagination" id="smsPagination">
+                                <button class="pagination-btn" id="prevPage">Previous</button>
+                                <span class="page-info" id="pageInfo">Page 1 of 1</span>
+                                <button class="pagination-btn" id="nextPage">Next</button>
+                            </div>
+                        </div>
                     </div>
-                    <div class="content-body">
-                        <ul class="activity-list" id="activityList">
-                            <!-- Activity items will be loaded here -->
-                        </ul>
+
+                    <!-- Recent Activity Section -->
+                    <div class="content-section">
+                        <div class="content-header">
+                            <div class="content-title">Recent Activity</div>
+                            <button class="refresh-btn" id="refreshActivity">Refresh</button>
+                        </div>
+                        <div class="content-body">
+                            <ul class="activity-list" id="activityList">
+                                <!-- Activity items will be loaded here -->
+                            </ul>
+                        </div>
                     </div>
                 </div>
 

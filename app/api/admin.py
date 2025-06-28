@@ -5,19 +5,22 @@ Provides authentication, statistics, and system management.
 
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import OAuth2PasswordRequestForm
 
 from ..core.logging import logger
 from ..models.admin import AdminStats, AdminActivityLog
-from ..models.base import APIResponse
+from ..models.base import APIResponse, SMSMessage
 from ..services.admin_service import admin_service
 from ..services.analytics_service import analytics_service
 from ..services.cost_tracker import cost_tracker
 from ..services.auth_service import auth_service, AdminUser, UserRole
 from .dependencies import get_current_admin_user, require_admin, require_operator, require_viewer, check_service_health
+from app.models.analytics import UserCostLimit, CostEvent
+from motor.motor_asyncio import AsyncIOMotorClient
+from app.core.config import settings
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -530,4 +533,137 @@ async def update_system_settings(
             success=False,
             message="Failed to update system settings",
             error=str(e)
-        ) 
+        )
+
+
+@router.get("/api/user-limits")
+async def list_user_limits(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    user_id: str = Query(None),
+    current_user: AdminUser = Depends(require_operator)
+):
+    """List user cost limits (paginated, filterable)."""
+    query = {}
+    if user_id:
+        query["user_id"] = user_id
+    cursor = cost_tracker.user_limits_collection.find(query).skip(skip).limit(limit)
+    results = [UserCostLimit(**doc).dict() async for doc in cursor]
+    total = await cost_tracker.user_limits_collection.count_documents(query)
+    return {
+        "success": True,
+        "data": results,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+
+@router.get("/api/user-limits/{user_id}")
+async def get_user_limit(user_id: str, current_user: AdminUser = Depends(require_operator)):
+    """Get a specific user's cost limits."""
+    doc = await cost_tracker.user_limits_collection.find_one({"user_id": user_id})
+    if not doc:
+        return {"success": False, "error": "User limit not found"}
+    return {"success": True, "data": UserCostLimit(**doc).dict()}
+
+
+@router.put("/api/user-limits/{user_id}")
+async def update_user_limit(
+    user_id: str,
+    daily_limit: float = Query(..., gt=0),
+    monthly_limit: float = Query(..., gt=0),
+    is_active: bool = Query(True),
+    current_user: AdminUser = Depends(require_admin)
+):
+    """Update a user's daily/monthly cost limits and activation status."""
+    await cost_tracker.set_user_limit(user_id, daily_limit, monthly_limit, is_active)
+    return {"success": True, "message": "User limit updated"}
+
+
+@router.get("/api/cost-events")
+async def list_cost_events(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    user_id: str = Query(None),
+    event_type: str = Query(None),
+    start_date: str = Query(None),  # ISO format
+    end_date: str = Query(None),    # ISO format
+    current_user: AdminUser = Depends(require_operator)
+):
+    """List cost events (paginated, filterable by user, type, date)."""
+    query = {}
+    if user_id:
+        query["user_id"] = user_id
+    if event_type:
+        query["event_type"] = event_type
+    if start_date or end_date:
+        query["timestamp"] = {}
+        from datetime import datetime
+        if start_date:
+            query["timestamp"]["$gte"] = datetime.fromisoformat(start_date)
+        if end_date:
+            query["timestamp"]["$lte"] = datetime.fromisoformat(end_date)
+    cursor = cost_tracker.cost_events_collection.find(query).sort("timestamp", -1).skip(skip).limit(limit)
+    results = [CostEvent(**doc).dict() async for doc in cursor]
+    total = await cost_tracker.cost_events_collection.count_documents(query)
+    return {
+        "success": True,
+        "data": results,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+
+@router.get("/api/sms-messages")
+async def list_sms_messages(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    phone_number: str = Query(None),
+    status: str = Query(None),
+    user_id: str = Query(None),
+    start_date: str = Query(None),
+    end_date: str = Query(None),
+    current_user: AdminUser = Depends(require_operator)
+):
+    """List SMS messages (paginated, filterable by phone, status, user, date)."""
+    query = {}
+    if phone_number:
+        query["phone_number"] = phone_number
+    if status:
+        query["status"] = status.lower()
+    if user_id:
+        query["user_id"] = user_id
+    if start_date or end_date:
+        query["created_at"] = {}
+        from datetime import datetime
+        if start_date:
+            query["created_at"]["$gte"] = datetime.fromisoformat(start_date)
+        if end_date:
+            query["created_at"]["$lte"] = datetime.fromisoformat(end_date)
+    mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+    db = mongo_client.sms_ai_service
+    messages = db.sms_messages
+    cursor = messages.find(query).sort("created_at", -1).skip(skip).limit(limit)
+    results = [SMSMessage(**doc).dict() async for doc in cursor]
+    total = await messages.count_documents(query)
+    return {
+        "success": True,
+        "data": results,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+
+@router.get("/api/sms-messages/{provider_message_id}")
+async def get_sms_message(provider_message_id: str, current_user: AdminUser = Depends(require_operator)):
+    """Get details and delivery status for a specific SMS message."""
+    mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+    db = mongo_client.sms_ai_service
+    messages = db.sms_messages
+    doc = await messages.find_one({"provider_message_id": provider_message_id})
+    if not doc:
+        return {"success": False, "error": "SMS message not found"}
+    return {"success": True, "data": SMSMessage(**doc).dict()} 

@@ -13,6 +13,7 @@ from enum import Enum
 from ..core.config import settings
 from ..core.logging import logger
 from ..models.base import BaseModelWithId, Field, PyObjectId
+from motor.motor_asyncio import AsyncIOMotorClient
 
 
 class UserRole(str, Enum):
@@ -68,13 +69,18 @@ class AuthService:
     """JWT Authentication service for admin users."""
     
     def __init__(self):
-        self.secret_key = settings.application.secret_key
+        self.secret_key = settings.application.jwt_secret_key
         self.algorithm = "HS256"
         self.access_token_expire_minutes = 30
         self.refresh_token_expire_days = 7
         
         # Token blacklist for logout
         self.blacklisted_tokens = set()
+        
+        # Database connection
+        self.mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+        self.db = self.mongo_client.sms_ai_service
+        self.admin_users_collection = self.db.admin_users
     
     def hash_password(self, password: str) -> str:
         """Hash password using bcrypt-like approach."""
@@ -179,40 +185,68 @@ class AuthService:
     async def authenticate_user(self, username: str, password: str) -> Optional[AdminUser]:
         """Authenticate user with username and password."""
         try:
-            # Check for account lockout
-            # TODO: Replace with database lookup
-            # For now, use hardcoded admin users
-            admin_users = {
-                "admin_west": {
-                    "email": "michael.westbrooks@redroostertec.com",
-                    "password": "RedBoyz2!",
-                    "role": UserRole.ADMIN
-                },
-                "admin_vanpelt": {
-                    "email": "ron.vanpelt@redroostertec.com", 
-                    "password": "RedBoyz2!",
-                    "role": UserRole.ADMIN
-                },
-                "admin": {
-                    "email": "admin@leeway.ai",
-                    "password": "admin123",
-                    "role": UserRole.ADMIN
-                }
-            }
+            # Get user from database
+            user_doc = await self.admin_users_collection.find_one({"username": username})
+            if not user_doc:
+                logger.warning(f"User not found: {username}")
+                return None
             
-            if username in admin_users:
-                user_data = admin_users[username]
-                if password == user_data["password"]:
-                    return AdminUser(
-                        id=username,  # Use username as ID for consistency
-                        username=username,
-                        email=user_data["email"],
-                        password_hash=self.hash_password(password),
-                        role=user_data["role"],
-                        is_active=True,
-                        last_login=datetime.now(timezone.utc)
+            # Check if user is active
+            if not user_doc.get("is_active", True):
+                logger.warning(f"Inactive user login attempt: {username}")
+                return None
+            
+            # Check for account lockout
+            locked_until = user_doc.get("locked_until")
+            if locked_until and datetime.fromisoformat(locked_until) > datetime.now(timezone.utc):
+                logger.warning(f"Account locked: {username}")
+                return None
+            
+            # Verify password
+            if not self.verify_password(password, user_doc["password_hash"]):
+                # Increment failed attempts
+                failed_attempts = user_doc.get("failed_attempts", 0) + 1
+                await self.admin_users_collection.update_one(
+                    {"username": username},
+                    {"$set": {"failed_attempts": failed_attempts}}
+                )
+                
+                # Lock account after 5 failed attempts
+                if failed_attempts >= 5:
+                    lock_until = datetime.now(timezone.utc) + timedelta(minutes=30)
+                    await self.admin_users_collection.update_one(
+                        {"username": username},
+                        {"$set": {"locked_until": lock_until.isoformat()}}
                     )
-            return None
+                    logger.warning(f"Account locked due to failed attempts: {username}")
+                
+                return None
+            
+            # Reset failed attempts on successful login
+            await self.admin_users_collection.update_one(
+                {"username": username},
+                {
+                    "$set": {
+                        "failed_attempts": 0,
+                        "locked_until": None,
+                        "last_login": datetime.now(timezone.utc).isoformat()
+                    }
+                }
+            )
+            
+            # Create AdminUser object
+            return AdminUser(
+                id=str(user_doc["_id"]),
+                username=user_doc["username"],
+                email=user_doc["email"],
+                password_hash=user_doc["password_hash"],
+                role=UserRole(user_doc["role"]),
+                is_active=user_doc.get("is_active", True),
+                last_login=datetime.fromisoformat(user_doc["last_login"]) if user_doc.get("last_login") else None,
+                failed_attempts=user_doc.get("failed_attempts", 0),
+                locked_until=datetime.fromisoformat(user_doc["locked_until"]) if user_doc.get("locked_until") else None,
+                token_version=user_doc.get("token_version", 1)
+            )
             
         except Exception as e:
             logger.error(f"Authentication error: {e}")
@@ -221,35 +255,24 @@ class AuthService:
     async def get_user_by_id(self, user_id: str) -> Optional[AdminUser]:
         """Get user by ID."""
         try:
-            # TODO: Replace with database lookup
-            # For now, return admin users by ID mapping
-            admin_users = {
-                "admin_west": {
-                    "email": "michael.westbrooks@redroostertec.com",
-                    "role": UserRole.ADMIN
-                },
-                "admin_vanpelt": {
-                    "email": "ron.vanpelt@redroostertec.com",
-                    "role": UserRole.ADMIN
-                },
-                "admin": {
-                    "email": "admin@leeway.ai",
-                    "role": UserRole.ADMIN
-                }
-            }
+            # Get user from database
+            user_doc = await self.admin_users_collection.find_one({"_id": PyObjectId(user_id)})
+            if not user_doc:
+                return None
             
-            # Check if user_id matches any username (since we use username as ID)
-            if user_id in admin_users:
-                user_data = admin_users[user_id]
-                return AdminUser(
-                    id=user_id,  # Use the same ID that was stored
-                    username=user_id,
-                    email=user_data["email"],
-                    password_hash=self.hash_password("placeholder"),  # Not used for lookup
-                    role=user_data["role"],
-                    is_active=True
-                )
-            return None
+            # Create AdminUser object
+            return AdminUser(
+                id=str(user_doc["_id"]),
+                username=user_doc["username"],
+                email=user_doc["email"],
+                password_hash=user_doc["password_hash"],
+                role=UserRole(user_doc["role"]),
+                is_active=user_doc.get("is_active", True),
+                last_login=datetime.fromisoformat(user_doc["last_login"]) if user_doc.get("last_login") else None,
+                failed_attempts=user_doc.get("failed_attempts", 0),
+                locked_until=datetime.fromisoformat(user_doc["locked_until"]) if user_doc.get("locked_until") else None,
+                token_version=user_doc.get("token_version", 1)
+            )
             
         except Exception as e:
             logger.error(f"Get user error: {e}")
@@ -267,6 +290,56 @@ class AuthService:
         required_level = role_hierarchy.get(required_role, 0)
         
         return user_level >= required_level
+
+    async def initialize_default_users(self):
+        """Initialize default admin users in database."""
+        try:
+            # Check if admin users already exist
+            existing_count = await self.admin_users_collection.count_documents({})
+            if existing_count > 0:
+                logger.info("Admin users already exist in database")
+                return
+            
+            # Create default admin users
+            default_users = [
+                {
+                    "username": "admin_west",
+                    "email": "michael.westbrooks@redroostertec.com",
+                    "password_hash": self.hash_password("RedBoyz2!"),
+                    "role": UserRole.ADMIN.value,
+                    "is_active": True,
+                    "failed_attempts": 0,
+                    "token_version": 1,
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                },
+                {
+                    "username": "admin_vanpelt",
+                    "email": "ron.vanpelt@redroostertec.com",
+                    "password_hash": self.hash_password("RedBoyz2!"),
+                    "role": UserRole.ADMIN.value,
+                    "is_active": True,
+                    "failed_attempts": 0,
+                    "token_version": 1,
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                },
+                {
+                    "username": "admin",
+                    "email": "admin@leeway.ai",
+                    "password_hash": self.hash_password("admin123"),
+                    "role": UserRole.ADMIN.value,
+                    "is_active": True,
+                    "failed_attempts": 0,
+                    "token_version": 1,
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                }
+            ]
+            
+            # Insert default users
+            result = await self.admin_users_collection.insert_many(default_users)
+            logger.info(f"Initialized {len(result.inserted_ids)} default admin users")
+            
+        except Exception as e:
+            logger.error(f"Failed to initialize default admin users: {e}")
 
 
 # Global auth service instance

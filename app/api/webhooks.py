@@ -14,10 +14,11 @@ from urllib.parse import unquote_plus
 from fastapi import APIRouter, Request, HTTPException, Depends, BackgroundTasks
 from fastapi.responses import PlainTextResponse
 from loguru import logger
+from motor.motor_asyncio import AsyncIOMotorClient
 
 from ..core.config import settings
 from ..core.logging import log_sms_received, log_error
-from ..models.base import SMSWebhookPayload, APIResponse
+from ..models.base import SMSWebhookPayload, APIResponse, MessageStatus
 from ..services.sms_gateway import sms_gateway
 from ..services.ai_router import ai_router
 from ..services.memory_manager import memory_manager
@@ -429,18 +430,66 @@ async def africas_talking_delivery_report(request: Request):
     """Handle delivery reports from Africa's Talking."""
     try:
         form_data = await request.form()
-        
-        # Extract delivery report fields
         message_id = form_data.get("id", "")
         phone_number = form_data.get("phoneNumber", "")
         status = form_data.get("status", "")
+        error_code = form_data.get("errorCode", "")
+        error_message = form_data.get("errorMessage", "")
         
         logger.info(f"Delivery report: {message_id} to {phone_number} - {status}")
+
+        # Update message status in MongoDB with enhanced fields
+        mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+        db = mongo_client.sms_ai_service
+        messages = db.sms_messages
         
-        # TODO: Update message status in database
+        # Get current message to update status history
+        current_message = await messages.find_one({"provider_message_id": message_id})
+        if not current_message:
+            logger.warning(f"Message not found for delivery report: {message_id}")
+            return {"success": True, "message": "Message not found"}
         
-        return {"success": True, "message": "Delivery report received"}
+        # Prepare status update
+        timestamp = datetime.now(timezone.utc)
+        status_update = {
+            "status": status.lower(),
+            "delivery_status_code": status,
+            "updated_at": timestamp,
+            "provider_metadata.delivery_report": dict(form_data)
+        }
         
+        # Add specific fields based on status
+        if status.lower() == "delivered":
+            status_update["delivered_at"] = timestamp
+        elif status.lower() == "failed":
+            status_update["delivery_error_code"] = error_code
+            status_update["delivery_error_message"] = error_message
+            status_update["failed_at"] = timestamp
+        elif status.lower() == "sent":
+            status_update["sent_at"] = timestamp
+        
+        # Add to status history
+        status_history_entry = {
+            "status": status.lower(),
+            "timestamp": timestamp,
+            "metadata": {
+                "provider": "africas_talking",
+                "error_code": error_code,
+                "error_message": error_message,
+                "raw_data": dict(form_data)
+            }
+        }
+        
+        # Update the message
+        await messages.update_one(
+            {"provider_message_id": message_id}, 
+            {
+                "$set": status_update,
+                "$push": {"status_history": status_history_entry}
+            }
+        )
+
+        return {"success": True, "message": "Delivery report processed"}
     except Exception as e:
         log_error(e, {"operation": "at_delivery_report"})
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -451,18 +500,66 @@ async def twilio_delivery_report(request: Request):
     """Handle delivery reports from Twilio."""
     try:
         form_data = await request.form()
-        
-        # Extract delivery report fields
         message_sid = form_data.get("MessageSid", "")
         message_status = form_data.get("MessageStatus", "")
         to = form_data.get("To", "")
+        error_code = form_data.get("ErrorCode", "")
+        error_message = form_data.get("ErrorMessage", "")
         
         logger.info(f"Delivery report: {message_sid} to {to} - {message_status}")
+
+        # Update message status in MongoDB with enhanced fields
+        mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+        db = mongo_client.sms_ai_service
+        messages = db.sms_messages
         
-        # TODO: Update message status in database
+        # Get current message to update status history
+        current_message = await messages.find_one({"provider_message_id": message_sid})
+        if not current_message:
+            logger.warning(f"Message not found for delivery report: {message_sid}")
+            return {"success": True, "message": "Message not found"}
         
-        return {"success": True, "message": "Delivery report received"}
+        # Prepare status update
+        timestamp = datetime.now(timezone.utc)
+        status_update = {
+            "status": message_status.lower(),
+            "delivery_status_code": message_status,
+            "updated_at": timestamp,
+            "provider_metadata.delivery_report": dict(form_data)
+        }
         
+        # Add specific fields based on status
+        if message_status.lower() == "delivered":
+            status_update["delivered_at"] = timestamp
+        elif message_status.lower() == "failed":
+            status_update["delivery_error_code"] = error_code
+            status_update["delivery_error_message"] = error_message
+            status_update["failed_at"] = timestamp
+        elif message_status.lower() == "sent":
+            status_update["sent_at"] = timestamp
+        
+        # Add to status history
+        status_history_entry = {
+            "status": message_status.lower(),
+            "timestamp": timestamp,
+            "metadata": {
+                "provider": "twilio",
+                "error_code": error_code,
+                "error_message": error_message,
+                "raw_data": dict(form_data)
+            }
+        }
+        
+        # Update the message
+        await messages.update_one(
+            {"provider_message_id": message_sid}, 
+            {
+                "$set": status_update,
+                "$push": {"status_history": status_history_entry}
+            }
+        )
+
+        return {"success": True, "message": "Delivery report processed"}
     except Exception as e:
         log_error(e, {"operation": "twilio_delivery_report"})
         raise HTTPException(status_code=500, detail="Internal server error")

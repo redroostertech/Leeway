@@ -5,7 +5,7 @@ Provides real-time cost estimation and tracking for compliance and billing.
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
 from enum import Enum
@@ -312,13 +312,32 @@ class CostTracker:
     
     async def check_user_limits(self, user_id: str, estimated_cost: float) -> Dict[str, Any]:
         """Check if user has exceeded limits."""
-        # TODO: Implement user-specific limit checking from database
-        # For now, return basic limits
+        # Get user limits from database
+        user_limit = await self.get_user_limit(user_id)
+        
+        # Get current usage from Redis
+        daily_usage = await self.get_user_usage(user_id, 'daily')
+        monthly_usage = await self.get_user_usage(user_id, 'monthly')
+        
+        # Calculate remaining limits
+        daily_remaining = max(0, user_limit.daily_limit - daily_usage)
+        monthly_remaining = max(0, user_limit.monthly_limit - monthly_usage)
+        
+        # Check if within limits
+        within_daily = (daily_usage + estimated_cost) <= user_limit.daily_limit
+        within_monthly = (monthly_usage + estimated_cost) <= user_limit.monthly_limit
+        within_limits = within_daily and within_monthly and user_limit.is_active
+        
         return {
-            "within_limits": True,
-            "daily_queries_remaining": self.user_limits["daily_queries"] - self.daily_usage["ai_queries"],
-            "daily_cost_remaining": self.user_limits["daily_cost"] - self.daily_usage["total_cost"],
-            "estimated_cost": estimated_cost
+            "within_limits": within_limits,
+            "daily_usage": daily_usage,
+            "daily_limit": user_limit.daily_limit,
+            "daily_remaining": daily_remaining,
+            "monthly_usage": monthly_usage,
+            "monthly_limit": user_limit.monthly_limit,
+            "monthly_remaining": monthly_remaining,
+            "estimated_cost": estimated_cost,
+            "limit_active": user_limit.is_active
         }
     
     async def get_usage_metrics(self, user_id: Optional[str] = None) -> UsageMetrics:
@@ -344,14 +363,83 @@ class CostTracker:
     
     async def get_cost_breakdown(self, period_days: int = 7) -> Dict[str, Any]:
         """Get cost breakdown for the specified period."""
-        # TODO: Implement database query for historical data
-        return {
-            "period_days": period_days,
-            "total_cost": self.daily_usage["total_cost"],
-            "ai_costs": self.daily_usage["ai_queries"] * 0.05,  # Rough estimate
-            "sms_costs": self.daily_usage["sms_sent"] * 0.02,
-            "memory_costs": self.daily_usage["memory_operations"] * 0.001
-        }
+        # Calculate date range
+        end_date = datetime.now(timezone.utc)
+        start_date = end_date - timedelta(days=period_days)
+        
+        # Aggregate cost events by type and provider
+        pipeline = [
+            {
+                "$match": {
+                    "timestamp": {"$gte": start_date, "$lte": end_date}
+                }
+            },
+            {
+                "$group": {
+                    "_id": {
+                        "event_type": "$event_type",
+                        "provider": "$provider"
+                    },
+                    "total_cost": {"$sum": "$amount"},
+                    "count": {"$sum": 1}
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$_id.event_type",
+                    "providers": {
+                        "$push": {
+                            "provider": "$_id.provider",
+                            "cost": "$total_cost",
+                            "count": "$count"
+                        }
+                    },
+                    "total_cost": {"$sum": "$total_cost"},
+                    "total_count": {"$sum": "$count"}
+                }
+            }
+        ]
+        
+        try:
+            results = await self.cost_events_collection.aggregate(pipeline).to_list(None)
+            
+            # Format results
+            breakdown = {
+                "period_days": period_days,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "total_cost": 0.0,
+                "by_type": {},
+                "by_provider": {}
+            }
+            
+            for result in results:
+                event_type = result["_id"]
+                total_cost = result["total_cost"]
+                breakdown["total_cost"] += total_cost
+                breakdown["by_type"][event_type] = {
+                    "total_cost": total_cost,
+                    "count": result["total_count"],
+                    "providers": result["providers"]
+                }
+                
+                # Aggregate by provider
+                for provider_info in result["providers"]:
+                    provider = provider_info["provider"] or "unknown"
+                    if provider not in breakdown["by_provider"]:
+                        breakdown["by_provider"][provider] = {"total_cost": 0.0, "count": 0}
+                    breakdown["by_provider"][provider]["total_cost"] += provider_info["cost"]
+                    breakdown["by_provider"][provider]["count"] += provider_info["count"]
+            
+            return breakdown
+            
+        except Exception as e:
+            logger.error(f"Failed to get cost breakdown: {e}")
+            return {
+                "period_days": period_days,
+                "total_cost": self.daily_usage["total_cost"],
+                "error": str(e)
+            }
     
     async def get_daily_cost(self) -> float:
         """Get today's total cost."""
@@ -359,23 +447,342 @@ class CostTracker:
     
     async def get_daily_cost_trends(self, period_days: int = 7) -> List[Dict[str, Any]]:
         """Get daily cost trends for the specified period."""
-        # TODO: Implement database query for historical trends
-        return [{"date": datetime.now().strftime("%Y-%m-%d"), "cost": self.daily_usage["total_cost"]}]
+        # Calculate date range
+        end_date = datetime.now(timezone.utc)
+        start_date = end_date - timedelta(days=period_days)
+        
+        # Aggregate cost events by date
+        pipeline = [
+            {
+                "$match": {
+                    "timestamp": {"$gte": start_date, "$lte": end_date}
+                }
+            },
+            {
+                "$group": {
+                    "_id": {
+                        "year": {"$year": "$timestamp"},
+                        "month": {"$month": "$timestamp"},
+                        "day": {"$dayOfMonth": "$timestamp"}
+                    },
+                    "total_cost": {"$sum": "$amount"},
+                    "count": {"$sum": 1},
+                    "by_type": {
+                        "$push": {
+                            "event_type": "$event_type",
+                            "amount": "$amount"
+                        }
+                    }
+                }
+            },
+            {
+                "$sort": {"_id": 1}
+            }
+        ]
+        
+        try:
+            results = await self.cost_events_collection.aggregate(pipeline).to_list(None)
+            
+            trends = []
+            for result in results:
+                date_obj = datetime(
+                    result["_id"]["year"],
+                    result["_id"]["month"],
+                    result["_id"]["day"],
+                    tzinfo=timezone.utc
+                )
+                
+                # Group by event type for this date
+                type_breakdown = {}
+                for event in result["by_type"]:
+                    event_type = event["event_type"]
+                    if event_type not in type_breakdown:
+                        type_breakdown[event_type] = 0.0
+                    type_breakdown[event_type] += event["amount"]
+                
+                trends.append({
+                    "date": date_obj.strftime("%Y-%m-%d"),
+                    "cost": result["total_cost"],
+                    "count": result["count"],
+                    "by_type": type_breakdown
+                })
+            
+            return trends
+            
+        except Exception as e:
+            logger.error(f"Failed to get daily cost trends: {e}")
+            return [{"date": datetime.now().strftime("%Y-%m-%d"), "cost": self.daily_usage["total_cost"]}]
     
     async def get_provider_cost_comparison(self, period_days: int = 7) -> Dict[str, Any]:
         """Get cost comparison across providers."""
-        # TODO: Implement database query for provider-specific costs
+        # Calculate date range
+        end_date = datetime.now(timezone.utc)
+        start_date = end_date - timedelta(days=period_days)
+        
+        # Aggregate cost events by provider
+        pipeline = [
+            {
+                "$match": {
+                    "timestamp": {"$gte": start_date, "$lte": end_date},
+                    "provider": {"$exists": True, "$ne": None}
+                }
+            },
+            {
+                "$group": {
+                    "_id": {
+                        "provider": "$provider",
+                        "event_type": "$event_type"
+                    },
+                    "total_cost": {"$sum": "$amount"},
+                    "count": {"$sum": 1},
+                    "avg_cost": {"$avg": "$amount"}
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$_id.provider",
+                    "event_types": {
+                        "$push": {
+                            "event_type": "$_id.event_type",
+                            "total_cost": "$total_cost",
+                            "count": "$count",
+                            "avg_cost": "$avg_cost"
+                        }
+                    },
+                    "total_cost": {"$sum": "$total_cost"},
+                    "total_count": {"$sum": "$count"}
+                }
+            },
+            {
+                "$sort": {"total_cost": -1}
+            }
+        ]
+        
+        try:
+            results = await self.cost_events_collection.aggregate(pipeline).to_list(None)
+            
+            comparison = {
+                "period_days": period_days,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "providers": {},
+                "summary": {
+                    "total_cost": 0.0,
+                    "total_count": 0,
+                    "provider_count": len(results)
+                }
+            }
+            
+            for result in results:
+                provider = result["_id"]
+                total_cost = result["total_cost"]
+                comparison["summary"]["total_cost"] += total_cost
+                comparison["summary"]["total_count"] += result["total_count"]
+                
+                comparison["providers"][provider] = {
+                    "total_cost": total_cost,
+                    "total_count": result["total_count"],
+                    "avg_cost_per_event": total_cost / result["total_count"] if result["total_count"] > 0 else 0,
+                    "event_types": result["event_types"]
+                }
+            
+            return comparison
+            
+        except Exception as e:
+            logger.error(f"Failed to get provider cost comparison: {e}")
+            return {
+                "gemini-flash": self.daily_usage["ai_queries"] * 0.05,
+                "claude-haiku": 0.0,
+                "gpt-4o-mini": 0.0,
+                "error": str(e)
+            }
+    
+    async def get_user_cost_history(self, user_id: str, period_days: int = 30) -> List[Dict[str, Any]]:
+        """Get detailed cost history for a specific user."""
+        # Calculate date range
+        end_date = datetime.now(timezone.utc)
+        start_date = end_date - timedelta(days=period_days)
+        
+        # Query cost events for the user
+        pipeline = [
+            {
+                "$match": {
+                    "user_id": user_id,
+                    "timestamp": {"$gte": start_date, "$lte": end_date}
+                }
+            },
+            {
+                "$group": {
+                    "_id": {
+                        "year": {"$year": "$timestamp"},
+                        "month": {"$month": "$timestamp"},
+                        "day": {"$dayOfMonth": "$timestamp"}
+                    },
+                    "events": {
+                        "$push": {
+                            "event_type": "$event_type",
+                            "amount": "$amount",
+                            "provider": "$provider",
+                            "metadata": "$metadata",
+                            "timestamp": "$timestamp"
+                        }
+                    },
+                    "total_cost": {"$sum": "$amount"},
+                    "count": {"$sum": 1}
+                }
+            },
+            {
+                "$sort": {"_id": 1}
+            }
+        ]
+        
+        try:
+            results = await self.cost_events_collection.aggregate(pipeline).to_list(None)
+            
+            history = []
+            for result in results:
+                date_obj = datetime(
+                    result["_id"]["year"],
+                    result["_id"]["month"],
+                    result["_id"]["day"],
+                    tzinfo=timezone.utc
+                )
+                
+                # Group events by type for this date
+                type_breakdown = {}
+                for event in result["events"]:
+                    event_type = event["event_type"]
+                    if event_type not in type_breakdown:
+                        type_breakdown[event_type] = {
+                            "cost": 0.0,
+                            "count": 0,
+                            "providers": {}
+                        }
+                    type_breakdown[event_type]["cost"] += event["amount"]
+                    type_breakdown[event_type]["count"] += 1
+                    
+                    # Track provider costs
+                    provider = event["provider"] or "unknown"
+                    if provider not in type_breakdown[event_type]["providers"]:
+                        type_breakdown[event_type]["providers"][provider] = 0.0
+                    type_breakdown[event_type]["providers"][provider] += event["amount"]
+                
+                history.append({
+                    "date": date_obj.strftime("%Y-%m-%d"),
+                    "total_cost": result["total_cost"],
+                    "total_count": result["count"],
+                    "by_type": type_breakdown,
+                    "events": result["events"]  # Include detailed events for debugging
+                })
+            
+            return history
+            
+        except Exception as e:
+            logger.error(f"Failed to get user cost history: {e}")
+            return []
+    
+    async def get_user_cost_limits_status(self, user_id: str) -> Dict[str, Any]:
+        """Get current status of user's cost limits and usage."""
+        # Get user limits
+        user_limit = await self.get_user_limit(user_id)
+        
+        # Get current usage
+        daily_usage = await self.get_user_usage(user_id, 'daily')
+        monthly_usage = await self.get_user_usage(user_id, 'monthly')
+        
+        # Calculate percentages
+        daily_percentage = (daily_usage / user_limit.daily_limit * 100) if user_limit.daily_limit > 0 else 0
+        monthly_percentage = (monthly_usage / user_limit.monthly_limit * 100) if user_limit.monthly_limit > 0 else 0
+        
+        # Get recent cost history for projections
+        recent_history = await self.get_user_cost_history(user_id, period_days=7)
+        avg_daily_cost = sum(day["total_cost"] for day in recent_history) / len(recent_history) if recent_history else 0
+        
+        # Calculate projections
+        days_remaining_in_month = (datetime.now(timezone.utc).replace(day=1) + timedelta(days=32)).replace(day=1) - datetime.now(timezone.utc)
+        days_remaining_in_month = days_remaining_in_month.days
+        
+        projected_monthly_cost = monthly_usage + (avg_daily_cost * days_remaining_in_month)
+        projected_monthly_percentage = (projected_monthly_cost / user_limit.monthly_limit * 100) if user_limit.monthly_limit > 0 else 0
+        
         return {
-            "gemini-flash": self.daily_usage["ai_queries"] * 0.05,
-            "claude-haiku": 0.0,
-            "gpt-4o-mini": 0.0
+            "user_id": user_id,
+            "limits": {
+                "daily_limit": user_limit.daily_limit,
+                "monthly_limit": user_limit.monthly_limit,
+                "is_active": user_limit.is_active
+            },
+            "current_usage": {
+                "daily_usage": daily_usage,
+                "monthly_usage": monthly_usage,
+                "daily_remaining": max(0, user_limit.daily_limit - daily_usage),
+                "monthly_remaining": max(0, user_limit.monthly_limit - monthly_usage)
+            },
+            "percentages": {
+                "daily_percentage": min(100, daily_percentage),
+                "monthly_percentage": min(100, monthly_percentage)
+            },
+            "projections": {
+                "avg_daily_cost": avg_daily_cost,
+                "projected_monthly_cost": projected_monthly_cost,
+                "projected_monthly_percentage": min(100, projected_monthly_percentage),
+                "days_remaining_in_month": days_remaining_in_month
+            },
+            "status": {
+                "daily_limit_exceeded": daily_usage > user_limit.daily_limit,
+                "monthly_limit_exceeded": monthly_usage > user_limit.monthly_limit,
+                "projected_limit_exceeded": projected_monthly_cost > user_limit.monthly_limit,
+                "limit_active": user_limit.is_active
+            }
         }
     
     async def cleanup_old_records(self) -> Dict[str, Any]:
         """Clean up old cost records (for data retention compliance)."""
-        # TODO: Implement cleanup of old records from database
-        logger.info("Cost records cleanup completed")
-        return {"cleaned_records": 0, "retention_days": 30}
+        # Define retention periods (in days)
+        retention_periods = {
+            "cost_events": 90,  # Keep cost events for 90 days
+            "user_limits": 365,  # Keep user limits for 1 year
+        }
+        
+        cleanup_stats = {
+            "cleaned_records": 0,
+            "retention_days": retention_periods,
+            "details": {}
+        }
+        
+        try:
+            # Clean up old cost events
+            cutoff_date = datetime.now(timezone.utc) - timedelta(days=retention_periods["cost_events"])
+            result = await self.cost_events_collection.delete_many({
+                "timestamp": {"$lt": cutoff_date}
+            })
+            cleanup_stats["details"]["cost_events"] = {
+                "deleted_count": result.deleted_count,
+                "cutoff_date": cutoff_date.isoformat()
+            }
+            cleanup_stats["cleaned_records"] += result.deleted_count
+            
+            # Clean up old user limits (keep for longer)
+            cutoff_date = datetime.now(timezone.utc) - timedelta(days=retention_periods["user_limits"])
+            result = await self.user_limits_collection.delete_many({
+                "last_updated": {"$lt": cutoff_date}
+            })
+            cleanup_stats["details"]["user_limits"] = {
+                "deleted_count": result.deleted_count,
+                "cutoff_date": cutoff_date.isoformat()
+            }
+            cleanup_stats["cleaned_records"] += result.deleted_count
+            
+            logger.info(f"Cost records cleanup completed: {cleanup_stats['cleaned_records']} records deleted")
+            return cleanup_stats
+            
+        except Exception as e:
+            logger.error(f"Failed to cleanup old records: {e}")
+            return {
+                "cleaned_records": 0,
+                "retention_days": retention_periods,
+                "error": str(e)
+            }
     
     async def reset_daily_usage(self):
         """Reset daily usage counters (called by scheduler)."""

@@ -18,15 +18,27 @@ $(document).ready(function() {
         $('#userRole').text(user.role + ' • ' + user.email);
     }
 
-    // Initialize dashboard
-    loadDashboardData();
-    
-    // Set up auto-refresh every 30 seconds
-    setInterval(loadDashboardData, 30000);
-
     // Event handlers
     $('#logoutBtn').on('click', handleLogout);
     $('#refreshActivity').on('click', loadActivityLogs);
+    $('#refreshSMS').on('click', loadSMSHistory);
+    $('#searchSMS').on('click', searchSMS);
+    $('#clearSMS').on('click', clearSMSFilters);
+    $('#exportSMS').on('click', exportSMS);
+    $('#prevPage').on('click', function() { changePage(-1); });
+    $('#nextPage').on('click', function() { changePage(1); });
+
+    // SMS History variables
+    let currentPage = 1;
+    let totalPages = 1;
+    let currentFilters = {};
+
+    // Initialize dashboard
+    loadDashboardData();
+    loadSMSHistory();
+    
+    // Set up auto-refresh every 30 seconds
+    setInterval(loadDashboardData, 30000);
 
     function loadDashboardData() {
         loadStats();
@@ -214,6 +226,237 @@ $(document).ready(function() {
     document.addEventListener('visibilitychange', function() {
         if (!document.hidden) {
             loadDashboardData();
+        }
+    });
+
+    function loadSMSHistory(page = 1, filters = {}) {
+        const params = {
+            skip: (page - 1) * 20,
+            limit: 20,
+            ...filters
+        };
+
+        $.ajax({
+            url: '/admin/api/sms-messages',
+            method: 'GET',
+            headers: {
+                'Authorization': 'Bearer ' + token
+            },
+            data: params,
+            success: function(response) {
+                if (response.success) {
+                    updateSMSTable(response.data);
+                    updatePagination(response.total, response.skip, response.limit);
+                    currentPage = page;
+                    totalPages = Math.ceil(response.total / response.limit);
+                }
+            },
+            error: function(xhr) {
+                if (xhr.status === 401) {
+                    localStorage.removeItem('admin_token');
+                    localStorage.removeItem('admin_user');
+                    window.location.href = '/admin/';
+                } else {
+                    console.error('Failed to load SMS history:', xhr.responseText);
+                }
+            }
+        });
+    }
+
+    function updateSMSTable(messages) {
+        const tbody = $('#smsTableBody');
+        tbody.empty();
+
+        if (messages.length === 0) {
+            tbody.append('<tr><td colspan="8" style="text-align: center; padding: 20px;">No SMS messages found</td></tr>');
+            return;
+        }
+
+        messages.forEach(function(message) {
+            const timestamp = new Date(message.created_at).toLocaleString();
+            const cost = message.cost ? '$' + message.cost.toFixed(4) : '-';
+            
+            const row = `
+                <tr>
+                    <td class="phone-number">${message.phone_number}</td>
+                    <td class="message-content" title="${message.message_content}">${message.message_content}</td>
+                    <td><span class="direction ${message.direction}">${message.direction}</span></td>
+                    <td><span class="status ${message.status}">${message.status}</span></td>
+                    <td>${message.provider}</td>
+                    <td class="cost">${cost}</td>
+                    <td>${timestamp}</td>
+                    <td class="actions">
+                        <button class="action-btn view-btn" onclick="viewMessageDetails('${message.provider_message_id}')">View</button>
+                    </td>
+                </tr>
+            `;
+            tbody.append(row);
+        });
+    }
+
+    function updatePagination(total, skip, limit) {
+        const currentPage = Math.floor(skip / limit) + 1;
+        const totalPages = Math.ceil(total / limit);
+        
+        $('#pageInfo').text(`Page ${currentPage} of ${totalPages} (${total} total messages)`);
+        $('#prevPage').prop('disabled', currentPage <= 1);
+        $('#nextPage').prop('disabled', currentPage >= totalPages);
+    }
+
+    function searchSMS() {
+        const filters = {};
+        
+        const phoneNumber = $('#phoneFilter').val().trim();
+        if (phoneNumber) filters.phone_number = phoneNumber;
+        
+        const status = $('#statusFilter').val();
+        if (status) filters.status = status;
+        
+        const direction = $('#directionFilter').val();
+        if (direction) filters.direction = direction;
+        
+        const startDate = $('#startDate').val();
+        if (startDate) filters.start_date = startDate;
+        
+        const endDate = $('#endDate').val();
+        if (endDate) filters.end_date = endDate;
+        
+        currentFilters = filters;
+        loadSMSHistory(1, filters);
+    }
+
+    function clearSMSFilters() {
+        $('#phoneFilter').val('');
+        $('#statusFilter').val('');
+        $('#directionFilter').val('');
+        $('#startDate').val('');
+        $('#endDate').val('');
+        currentFilters = {};
+        loadSMSHistory(1, {});
+    }
+
+    function changePage(delta) {
+        const newPage = currentPage + delta;
+        if (newPage >= 1 && newPage <= totalPages) {
+            loadSMSHistory(newPage, currentFilters);
+        }
+    }
+
+    function exportSMS() {
+        const params = new URLSearchParams({
+            ...currentFilters,
+            limit: 1000 // Export more records
+        });
+        
+        const url = `/admin/api/sms-messages?${params}`;
+        
+        // Create a temporary link to download the data
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `sms_history_${new Date().toISOString().split('T')[0]}.json`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+
+    // Global function for viewing message details
+    window.viewMessageDetails = function(providerMessageId) {
+        $.ajax({
+            url: `/admin/api/sms-messages/${providerMessageId}`,
+            method: 'GET',
+            headers: {
+                'Authorization': 'Bearer ' + token
+            },
+            success: function(response) {
+                if (response.success) {
+                    showMessageModal(response.data);
+                } else {
+                    alert('Failed to load message details: ' + response.error);
+                }
+            },
+            error: function(xhr) {
+                if (xhr.status === 401) {
+                    localStorage.removeItem('admin_token');
+                    localStorage.removeItem('admin_user');
+                    window.location.href = '/admin/';
+                } else {
+                    alert('Failed to load message details');
+                }
+            }
+        });
+    };
+
+    function showMessageModal(message) {
+        const modal = `
+            <div id="messageModal" class="modal">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h3 class="modal-title">SMS Message Details</h3>
+                        <span class="close" onclick="closeMessageModal()">&times;</span>
+                    </div>
+                    <div class="modal-body">
+                        <div class="detail-row">
+                            <div class="detail-label">Phone Number:</div>
+                            <div class="detail-value">${message.phone_number}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Direction:</div>
+                            <div class="detail-value">${message.direction}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Status:</div>
+                            <div class="detail-value">${message.status}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Provider:</div>
+                            <div class="detail-value">${message.provider}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Provider ID:</div>
+                            <div class="detail-value">${message.provider_message_id || 'N/A'}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Cost:</div>
+                            <div class="detail-value">${message.cost ? '$' + message.cost.toFixed(4) : 'N/A'}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Sent At:</div>
+                            <div class="detail-value">${message.sent_at ? new Date(message.sent_at).toLocaleString() : 'N/A'}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Delivered At:</div>
+                            <div class="detail-value">${message.delivered_at ? new Date(message.delivered_at).toLocaleString() : 'N/A'}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Created At:</div>
+                            <div class="detail-value">${new Date(message.created_at).toLocaleString()}</div>
+                        </div>
+                        <div class="detail-row">
+                            <div class="detail-label">Message:</div>
+                            <div class="detail-value message">${message.message_content}</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        
+        // Remove existing modal if any
+        $('#messageModal').remove();
+        
+        // Add new modal
+        $('body').append(modal);
+        $('#messageModal').show();
+    }
+
+    // Global function for closing message modal
+    window.closeMessageModal = function() {
+        $('#messageModal').remove();
+    };
+
+    // Close modal when clicking outside
+    $(document).on('click', function(event) {
+        if ($(event.target).hasClass('modal')) {
+            $(event.target).remove();
         }
     });
 }); 

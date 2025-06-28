@@ -252,4 +252,28 @@ This document tracks potential future enhancements for the Virtual Assistant Out
 
 ---
 
+## Export Endpoints for Analytics & Reporting
+
+**Feature:**
+Add admin API endpoints to export analytics and cost data for reporting and compliance.
+
+**Details:**
+- Endpoints to export data as CSV or JSON (optionally Excel)
+- Support for:
+  - Cost events (by user, type, date range)
+  - User cost limits
+  - System analytics summaries
+- Pagination and filtering options
+- Security: Only accessible to admin users
+
+**Example Endpoints:**
+- `GET /admin/api/export/cost-events?format=csv&user_id=...`
+- `GET /admin/api/export/analytics?format=json&period=monthly`
+
+**Benefits:**
+- Enables financial reporting, compliance audits, and business intelligence
+- Easy integration with external tools (Excel, BI platforms, etc.)
+
+---
+
 *Last Updated: December 2024* 
