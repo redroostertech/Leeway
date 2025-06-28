@@ -6,13 +6,16 @@ Provides secure token-based authentication for admin users and API access.
 import jwt
 import hashlib
 import secrets
+import bcrypt
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, Union
 from enum import Enum
+import os
 
 from ..core.config import settings
-from ..core.logging import logger
+from ..core.logging import logger, log_error
 from ..models.base import BaseModelWithId, Field, PyObjectId
+from ..models.admin import AdminUser, UserRole, JWTPayload
 from motor.motor_asyncio import AsyncIOMotorClient
 
 
@@ -83,19 +86,15 @@ class AuthService:
         self.admin_users_collection = self.db.admin_users
     
     def hash_password(self, password: str) -> str:
-        """Hash password using bcrypt-like approach."""
-        salt = secrets.token_hex(16)
-        hash_obj = hashlib.sha256()
-        hash_obj.update((password + salt).encode())
-        return f"{salt}${hash_obj.hexdigest()}"
+        """Hash password using bcrypt."""
+        salt = bcrypt.gensalt()
+        hashed = bcrypt.hashpw(password.encode('utf-8'), salt)
+        return hashed.decode('utf-8')
     
     def verify_password(self, password: str, password_hash: str) -> bool:
-        """Verify password against hash."""
+        """Verify password against bcrypt hash."""
         try:
-            salt, hash_value = password_hash.split('$', 1)
-            hash_obj = hashlib.sha256()
-            hash_obj.update((password + salt).encode())
-            return hash_obj.hexdigest() == hash_value
+            return bcrypt.checkpw(password.encode('utf-8'), password_hash.encode('utf-8'))
         except Exception:
             return False
     
@@ -294,9 +293,13 @@ class AuthService:
     async def initialize_default_users(self):
         """Initialize default admin users in database."""
         try:
-            # Check if admin users already exist
-            existing_count = await self.admin_users_collection.count_documents({})
-            if existing_count > 0:
+            # Get admin credentials from environment variables
+            admin_password = os.getenv("ADMIN_PASSWORD", "admin123")
+            super_admin_password = os.getenv("SUPER_ADMIN_PASSWORD", "superadmin123")
+            
+            # Check if users already exist
+            existing_users = await self.admin_users_collection.find({}).to_list(length=10)
+            if existing_users:
                 logger.info("Admin users already exist in database")
                 return
             
@@ -304,39 +307,28 @@ class AuthService:
             default_users = [
                 {
                     "username": "admin_west",
-                    "email": "michael.westbrooks@redroostertec.com",
-                    "password_hash": self.hash_password("RedBoyz2!"),
-                    "role": UserRole.ADMIN.value,
+                    "email": "admin@leeway.ai",
+                    "password_hash": self.hash_password(admin_password),
+                    "role": UserRole.ADMIN,
                     "is_active": True,
-                    "failed_attempts": 0,
-                    "token_version": 1,
-                    "created_at": datetime.now(timezone.utc).isoformat()
+                    "created_at": datetime.now(timezone.utc),
+                    "last_login": None,
+                    "token_version": 1
                 },
                 {
                     "username": "admin_vanpelt",
-                    "email": "ron.vanpelt@redroostertec.com",
-                    "password_hash": self.hash_password("RedBoyz2!"),
-                    "role": UserRole.ADMIN.value,
+                    "email": "superadmin@leeway.ai", 
+                    "password_hash": self.hash_password(super_admin_password),
+                    "role": UserRole.ADMIN,
                     "is_active": True,
-                    "failed_attempts": 0,
-                    "token_version": 1,
-                    "created_at": datetime.now(timezone.utc).isoformat()
-                },
-                {
-                    "username": "admin",
-                    "email": "admin@leeway.ai",
-                    "password_hash": self.hash_password("admin123"),
-                    "role": UserRole.ADMIN.value,
-                    "is_active": True,
-                    "failed_attempts": 0,
-                    "token_version": 1,
-                    "created_at": datetime.now(timezone.utc).isoformat()
+                    "created_at": datetime.now(timezone.utc),
+                    "last_login": None,
+                    "token_version": 1
                 }
             ]
             
-            # Insert default users
-            result = await self.admin_users_collection.insert_many(default_users)
-            logger.info(f"Initialized {len(result.inserted_ids)} default admin users")
+            await self.admin_users_collection.insert_many(default_users)
+            logger.info("Default admin users created")
             
         except Exception as e:
             logger.error(f"Failed to initialize default admin users: {e}")

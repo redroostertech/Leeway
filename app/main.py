@@ -87,9 +87,10 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.application.cors_origins,
-    allow_credentials=True,
+    allow_credentials=settings.application.cors_allow_credentials,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
+    max_age=settings.application.cors_max_age,
 )
 
 # Add trusted host middleware for production

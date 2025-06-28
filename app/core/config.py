@@ -38,7 +38,7 @@ class SMSGatewaySettings(BaseSettings):
     # SMS settings
     sms_rate_limit: int = Field(60, env="SMS_RATE_LIMIT")
     sms_max_length: int = Field(160, env="SMS_MAX_LENGTH")
-    sms_webhook_secret: str = Field("default-webhook-secret", env="SMS_WEBHOOK_SECRET")
+    sms_webhook_secret: str = Field(..., env="SMS_WEBHOOK_SECRET")
     sms_delivery_reports: bool = Field(True, env="SMS_DELIVERY_REPORTS")
     
     model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
@@ -148,9 +148,11 @@ class ApplicationSettings(BaseSettings):
     secret_key: str = Field(..., env="SECRET_KEY")
     jwt_secret_key: str = Field(..., env="JWT_SECRET_KEY")
     cors_origins: List[str] = Field(
-        ["http://localhost:3000", "http://localhost:8000"],
+        ["https://admin.leeway.ai", "https://api.leeway.ai"],
         env="CORS_ORIGINS"
     )
+    cors_allow_credentials: bool = Field(True, env="CORS_ALLOW_CREDENTIALS")
+    cors_max_age: int = Field(3600, env="CORS_MAX_AGE")  # 1 hour
     
     # Testing
     testing: bool = Field(False, env="TESTING")
@@ -242,9 +244,41 @@ class Settings:
         if self.application.secret_key == "your-super-secret-key-change-this-in-production":
             warnings.append("Default secret key detected - change for production")
         
+        if self.application.jwt_secret_key == "your-jwt-secret-key-change-this-in-production":
+            warnings.append("Default JWT secret key detected - change for production")
+        
+        # Check webhook secret
+        if self.sms_gateway.sms_webhook_secret == "default-webhook-secret":
+            warnings.append("Default webhook secret detected - change for production")
+        
         # Check M-Pesa
         if not self.payment.mpesa_consumer_secret and self.payment.mpesa_environment == "production":
             warnings.append("M-Pesa consumer secret missing for production environment")
+        
+        # Check database URLs
+        if "localhost" in self.database.mongodb_url and self.is_production:
+            warnings.append("Using localhost MongoDB URL in production - use production database")
+        
+        if "localhost" in self.database.redis_url and self.is_production:
+            warnings.append("Using localhost Redis URL in production - use production Redis")
+        
+        # Check admin passwords
+        admin_password = os.getenv("ADMIN_PASSWORD", "")
+        super_admin_password = os.getenv("SUPER_ADMIN_PASSWORD", "")
+        
+        if admin_password in ["admin123", "password", ""]:
+            warnings.append("Weak admin password detected - use strong password")
+        
+        if super_admin_password in ["superadmin123", "password", ""]:
+            warnings.append("Weak super admin password detected - use strong password")
+        
+        # Check CORS configuration
+        if self.is_production and any("localhost" in origin for origin in self.application.cors_origins):
+            warnings.append("Localhost in CORS origins detected in production - remove for security")
+        
+        # Check debug mode
+        if self.application.debug and self.is_production:
+            warnings.append("Debug mode enabled in production - disable for security")
         
         return warnings
 

@@ -46,11 +46,7 @@ async def get_current_user(
     if x_phone_number:
         return x_phone_number
     
-    # For development/testing, allow a default user
-    if settings.application.debug:
-        logger.warning("Using default user ID for development")
-        return "user_placeholder"
-    
+    # No valid authentication found
     raise HTTPException(
         status_code=401, 
         detail="Authentication required. Provide Authorization header, X-User-ID, or X-Phone-Number"

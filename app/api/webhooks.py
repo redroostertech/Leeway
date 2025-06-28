@@ -563,35 +563,3 @@ async def twilio_delivery_report(request: Request):
     except Exception as e:
         log_error(e, {"operation": "twilio_delivery_report"})
         raise HTTPException(status_code=500, detail="Internal server error")
-
-
-@router.get("/sms/test")
-async def test_sms_processing(
-    phone: str = "+254712345678",
-    message: str = "Hello, what is the price of maize in Nairobi?",
-    provider: str = "africas_talking"
-):
-    """Test SMS processing pipeline (development only)."""
-    if not settings.application.debug:
-        raise HTTPException(status_code=404, detail="Not found")
-    
-    try:
-        result = await SMSProcessor.process_sms_message(
-            phone_number=phone,
-            message_content=message,
-            provider=provider
-        )
-        
-        return APIResponse(
-            success=True,
-            message="SMS processing test completed",
-            data=result
-        )
-        
-    except Exception as e:
-        log_error(e, {"operation": "test_sms_processing"})
-        return APIResponse(
-            success=False,
-            message="SMS processing test failed",
-            error=str(e)
-        )

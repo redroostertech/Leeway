@@ -315,15 +315,70 @@ class AnalyticsService:
             log_error(e, {"operation": "create_analytics_indexes"})
     
     def _initialize_retention_policies(self) -> Dict[str, DataRetentionPolicy]:
-        """Initialize data retention policies."""
+        """Initialize data retention policies for GDPR compliance."""
         return {
+            "user_activity": DataRetentionPolicy(
+                data_type="user_activity",
+                retention_days=90,  # 3 months for user behavior analysis
+                anonymization_days=30,  # Anonymize after 30 days
+                deletion_days=90,
+                classification=DataClassification.PSEUDONYMIZED,
+                legal_basis="legitimate_interest",
+                description="User interaction data for service improvement"
+            ),
+            "user_profiles": DataRetentionPolicy(
+                data_type="user_profiles", 
+                retention_days=180,  # 6 months for user profiles
+                anonymization_days=90,
+                deletion_days=180,
+                classification=DataClassification.PSEUDONYMIZED,
+                legal_basis="legitimate_interest",
+                description="User behavior profiles for personalization"
+            ),
+            "system_analytics": DataRetentionPolicy(
+                data_type="system_analytics",
+                retention_days=365,  # 1 year for system analytics
+                anonymization_days=180,
+                deletion_days=365,
+                classification=DataClassification.ANONYMIZED,
+                legal_basis="legitimate_interest",
+                description="System performance and usage analytics"
+            ),
+            "audit_logs": DataRetentionPolicy(
+                data_type="audit_logs",
+                retention_days=730,  # 2 years for audit compliance
+                anonymization_days=365,
+                deletion_days=730,
+                classification=DataClassification.ANONYMIZED,
+                legal_basis="legal_obligation",
+                description="Security and compliance audit logs"
+            ),
+            "consent_records": DataRetentionPolicy(
+                data_type="consent_records",
+                retention_days=2555,  # 7 years for legal compliance
+                anonymization_days=1825,  # 5 years
+                deletion_days=2555,
+                classification=DataClassification.PERSONAL,
+                legal_basis="consent",
+                description="User consent and preference records"
+            ),
             "sms_messages": DataRetentionPolicy(
                 data_type="sms_messages",
-                classification=DataClassification.SENSITIVE,
-                retention_period_days=1,  # 24 hours
-                auto_delete=True,
-                gdpr_compliant=True,
-                encryption_required=True
+                retention_days=90,  # 3 months for message history
+                anonymization_days=30,
+                deletion_days=90,
+                classification=DataClassification.PERSONAL,
+                legal_basis="legitimate_interest",
+                description="SMS message content and metadata"
+            ),
+            "cost_events": DataRetentionPolicy(
+                data_type="cost_events",
+                retention_days=365,  # 1 year for financial records
+                anonymization_days=180,
+                deletion_days=365,
+                classification=DataClassification.PSEUDONYMIZED,
+                legal_basis="legitimate_interest",
+                description="Cost tracking and billing events"
             ),
             "user_activity": DataRetentionPolicy(
                 data_type="user_activity",

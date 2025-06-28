@@ -21,7 +21,7 @@ security = HTTPBearer(auto_error=False)
 # Redis client for rate limiting
 rate_limit_redis: Optional[redis.Redis] = None
 
-# Dummy OAuth2 scheme for demonstration; replace with your real admin login endpoint
+# OAuth2 scheme for admin authentication
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/admin/login")
 
 

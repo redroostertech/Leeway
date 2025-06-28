@@ -692,6 +692,64 @@ class MemoryManager:
         except Exception as e:
             log_error(e, {"operation": "memory_cleanup"})
 
+    async def get_memory_usage(self) -> Dict[str, Any]:
+        """Get memory usage statistics for monitoring."""
+        try:
+            import psutil
+            
+            # Get system memory usage
+            memory = psutil.virtual_memory()
+            cpu_percent = psutil.cpu_percent(interval=1)
+            
+            # Get process memory usage
+            process = psutil.Process()
+            process_memory = process.memory_info()
+            
+            # Get Redis memory usage
+            redis_info = {}
+            if self.working_memory.redis_client:
+                try:
+                    info = await self.working_memory.redis_client.info("memory")
+                    redis_info = {
+                        "used_memory_mb": int(info.get("used_memory", 0)) / 1024 / 1024,
+                        "peak_memory_mb": int(info.get("used_memory_peak", 0)) / 1024 / 1024
+                    }
+                except Exception:
+                    redis_info = {"error": "Could not get Redis memory info"}
+            
+            return {
+                "total_mb": memory.total / 1024 / 1024,
+                "available_mb": memory.available / 1024 / 1024,
+                "used_mb": memory.used / 1024 / 1024,
+                "percent": memory.percent,
+                "cpu_percent": cpu_percent,
+                "process_memory_mb": process_memory.rss / 1024 / 1024,
+                "redis": redis_info
+            }
+            
+        except ImportError:
+            # psutil not available
+            return {
+                "total_mb": 0,
+                "available_mb": 0,
+                "used_mb": 0,
+                "percent": 0,
+                "cpu_percent": 0,
+                "process_memory_mb": 0,
+                "redis": {"error": "psutil not available"}
+            }
+        except Exception as e:
+            log_error(e, {"operation": "get_memory_usage"})
+            return {
+                "total_mb": 0,
+                "available_mb": 0,
+                "used_mb": 0,
+                "percent": 0,
+                "cpu_percent": 0,
+                "process_memory_mb": 0,
+                "redis": {"error": str(e)}
+            }
+
 
 # Global memory manager instance
 memory_manager = MemoryManager()
