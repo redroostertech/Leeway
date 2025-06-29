@@ -63,9 +63,17 @@ class BaseAIProvider:
             response = await self._make_api_call(query, context)
             latency = (time.time() - start_time) * 1000
             
+            # Clean the content to remove any extra formatting
+            content = response["content"]
+            if content:
+                # Remove extra whitespace and newlines
+                content = content.strip()
+                # Remove any markdown formatting that might interfere with JSON parsing
+                content = content.replace('```json', '').replace('```', '').strip()
+            
             return AIResponse(
                 success=True,
-                content=response["content"],
+                content=content,
                 provider=self.provider_name,
                 cost=self.cost_per_query,
                 latency_ms=latency,
