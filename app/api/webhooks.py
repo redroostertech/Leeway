@@ -228,7 +228,7 @@ class SMSProcessor:
                     
                     if history:
                         # Format the history for the user
-                        memory_response = SMSProcessor._format_memory_response(history, classification_result.detected_language)
+                        memory_response = await SMSProcessor._synthesize_memory_response(message_content, history, classification_result.detected_language)
                         
                         await SMSProcessor._send_free_sms(phone_number, memory_response, provider, is_test_mode)
                         
@@ -451,8 +451,114 @@ class SMSProcessor:
             log_error(e, {"operation": "log_message_to_database", "phone_number": phone_number})
     
     @staticmethod
-    def _format_memory_response(history: list, language: str = "en") -> str:
-        """Format conversation history for SMS display."""
+    async def _synthesize_memory_response(memory_query: str, history: list, language: str = "en") -> str:
+        """Intelligently synthesize memory response using AI analysis."""
+        try:
+            if not history:
+                no_history_msg = "I don't have any previous conversation history to share with you yet."
+                if language == "sw":
+                    no_history_msg = "Sina historia ya mazungumzo ya awali ya kushiriki na wewe bado."
+                return no_history_msg
+            
+            # Format conversation history for AI analysis
+            conversation_context = []
+            for i, item in enumerate(history[:5], 1):  # Use last 5 interactions
+                query = item.get("content", {}).get("query", "Unknown")
+                response = item.get("content", {}).get("response", "No response recorded")
+                timestamp = item.get("created_at", "Unknown time")
+                
+                conversation_context.append({
+                    "interaction": i,
+                    "query": query,
+                    "response": response,
+                    "timestamp": timestamp
+                })
+            
+            # Create AI prompt for memory synthesis
+            if language == "sw":
+                prompt = f"""You are Zara, a friendly AI assistant. Analyze this memory query and provide a helpful response based on the conversation history.
+
+Memory Query: "{memory_query}"
+
+Conversation History:
+"""
+                for item in conversation_context:
+                    prompt += f"""
+Interaction {item['interaction']}:
+Question: {item['query']}
+Response: {item['response']}
+Time: {item['timestamp']}
+"""
+                prompt += """
+
+Instructions:
+- Analyze what the user is asking about from their memory query
+- Synthesize relevant information from the conversation history
+- Provide a helpful, conversational response in Swahili
+- Be specific about what was discussed and when
+- Keep the response concise but informative
+- If the query is about a specific topic, focus on that topic from the history
+
+Respond in Swahili:"""
+            else:
+                prompt = f"""You are Zara, a friendly AI assistant. Analyze this memory query and provide a helpful response based on the conversation history.
+
+Memory Query: "{memory_query}"
+
+Conversation History:
+"""
+                for item in conversation_context:
+                    prompt += f"""
+Interaction {item['interaction']}:
+Question: {item['query']}
+Response: {item['response']}
+Time: {item['timestamp']}
+"""
+                prompt += """
+
+Instructions:
+- Analyze what the user is asking about from their memory query
+- Synthesize relevant information from the conversation history
+- Provide a helpful, conversational response
+- Be specific about what was discussed and when
+- Keep the response concise but informative
+- If the query is about a specific topic, focus on that topic from the history
+
+Respond:"""
+            
+            # Use AI router to generate intelligent response
+            try:
+                from ..services.ai_router import ai_router
+                
+                # Create user_id for AI processing
+                user_id = f"sms_user_memory_synthesis"
+                
+                ai_response = await ai_router.process_with_fallback(prompt, user_id)
+                
+                if ai_response.success and ai_response.content:
+                    # Clean and format the response
+                    response = ai_response.content.strip()
+                    
+                    # Truncate if too long for SMS
+                    if len(response) > 160:
+                        response = response[:157] + "..."
+                    
+                    return response
+                else:
+                    # Fallback to simple formatting if AI fails
+                    return SMSProcessor._format_memory_response_fallback(history, language)
+                    
+            except Exception as ai_error:
+                logger.warning(f"AI memory synthesis failed, using fallback: {ai_error}")
+                return SMSProcessor._format_memory_response_fallback(history, language)
+            
+        except Exception as e:
+            logger.error(f"Error synthesizing memory response: {e}")
+            return "Sorry, I couldn't process your memory query. Please try again."
+    
+    @staticmethod
+    def _format_memory_response_fallback(history: list, language: str = "en") -> str:
+        """Fallback formatting for memory response when AI synthesis fails."""
         try:
             if not history:
                 return "No conversation history found."
@@ -484,7 +590,7 @@ class SMSProcessor:
             return response
             
         except Exception as e:
-            logger.error(f"Error formatting memory response: {e}")
+            logger.error(f"Error formatting memory response fallback: {e}")
             return "Error retrieving conversation history."
 
 
@@ -922,7 +1028,7 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
                 
                 if history:
                     # Format the history for the user
-                    memory_response = SMSProcessor._format_memory_response(history, classification_result.detected_language)
+                    memory_response = await SMSProcessor._synthesize_memory_response(message_content, history, classification_result.detected_language)
                     
                     await SMSProcessor._send_free_sms(phone_number, memory_response, "twilio", is_test_mode)
                     
