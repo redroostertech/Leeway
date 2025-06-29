@@ -55,7 +55,18 @@ class SMSProcessor:
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Step 1: AI-powered message classification
-            classification_result = await message_classifier.classify_message(message_content, phone_number)
+            logger.info(f"🔍 [CLASSIFICATION] Starting AI classification for message: '{message_content}' from {phone_number}")
+            
+            classification_result = await message_classifier.classify_message(
+                message_content, phone_number
+            )
+            
+            logger.info(f"✅ [CLASSIFICATION] Result: {classification_result.next_action}")
+            logger.info(f"📊 [CLASSIFICATION] Confidence: {classification_result.confidence}")
+            logger.info(f"📝 [CLASSIFICATION] Summary: {classification_result.summary}")
+            logger.info(f"💬 [CLASSIFICATION] Message: {classification_result.message}")
+            logger.info(f"🌍 [CLASSIFICATION] Language: {classification_result.detected_language}")
+            logger.info(f"🔄 [CLASSIFICATION] Is Interruption: {classification_result.is_interruption}")
             
             # Update conversation context for interruption detection
             message_classifier.update_conversation_context(phone_number, message_content, classification_result)
@@ -376,9 +387,18 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             phone_number = '+' + phone_number
         
         # Classify the message to determine next action
+        logger.info(f"🔍 [CLASSIFICATION] Starting AI classification for message: '{message_content}' from {phone_number}")
+        
         classification_result = await message_classifier.classify_message(
             message_content, phone_number
         )
+        
+        logger.info(f"✅ [CLASSIFICATION] Result: {classification_result.next_action}")
+        logger.info(f"📊 [CLASSIFICATION] Confidence: {classification_result.confidence}")
+        logger.info(f"📝 [CLASSIFICATION] Summary: {classification_result.summary}")
+        logger.info(f"💬 [CLASSIFICATION] Message: {classification_result.message}")
+        logger.info(f"🌍 [CLASSIFICATION] Language: {classification_result.detected_language}")
+        logger.info(f"🔄 [CLASSIFICATION] Is Interruption: {classification_result.is_interruption}")
         
         # Log the incoming message (use test storage if in test mode)
         await SMSProcessor._log_message_to_database(
@@ -561,9 +581,18 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             raise HTTPException(status_code=400, detail="Missing required fields")
         
         # Classify the message to determine next action
+        logger.info(f"🔍 [CLASSIFICATION] Starting AI classification for message: '{message_content}' from {phone_number}")
+        
         classification_result = await message_classifier.classify_message(
             message_content, phone_number
         )
+        
+        logger.info(f"✅ [CLASSIFICATION] Result: {classification_result.next_action}")
+        logger.info(f"📊 [CLASSIFICATION] Confidence: {classification_result.confidence}")
+        logger.info(f"📝 [CLASSIFICATION] Summary: {classification_result.summary}")
+        logger.info(f"💬 [CLASSIFICATION] Message: {classification_result.message}")
+        logger.info(f"🌍 [CLASSIFICATION] Language: {classification_result.detected_language}")
+        logger.info(f"🔄 [CLASSIFICATION] Is Interruption: {classification_result.is_interruption}")
         
         # Log the incoming message (use test storage if in test mode)
         await SMSProcessor._log_message_to_database(

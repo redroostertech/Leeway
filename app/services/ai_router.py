@@ -7,18 +7,18 @@ import time
 import asyncio
 import httpx
 from typing import Dict, Any, Optional, List, Tuple
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from enum import Enum
-from dataclasses import dataclass
 import re
-
-import google.generativeai as genai
-from anthropic import Anthropic
-from openai import AsyncOpenAI
 
 from ..core.config import settings
 from ..core.logging import log_ai_query, log_error, logger
 from ..models.base import AIProvider, Language
+from app.services.base_provider import BaseAIProvider, AIResponse
+from app.services.gemini_provider import GeminiFlashProvider
+from app.services.claude_provider import ClaudeHaikuProvider
+from app.services.gpt_provider import GPT4OMiniProvider
+from app.services.message_classifier import MessageClassifier
 
 
 class QueryType(str, Enum):
@@ -29,359 +29,109 @@ class QueryType(str, Enum):
     MULTILINGUAL = "multilingual"          # Non-English queries
 
 
-@dataclass
-class AIResponse:
-    """Standardized AI response."""
-    success: bool
-    content: str = ""
-    provider: str = ""
-    cost: float = 0.0
-    latency_ms: float = 0.0
-    tokens_used: int = 0
-    error_message: Optional[str] = None
-    metadata: Dict[str, Any] = None
-
-    def __post_init__(self):
-        if self.metadata is None:
-            self.metadata = {}
-
-
-class BaseAIProvider:
-    """Base class for AI providers."""
+class ProviderHealth:
+    """Tracks provider health and failure patterns."""
     
-    def __init__(self, provider_name: str, cost_per_query: float):
+    def __init__(self, provider_name: str):
         self.provider_name = provider_name
-        self.cost_per_query = cost_per_query
-        self.max_retries = 2
-        self.timeout = 30
+        self.failure_count = 0
+        self.success_count = 0
+        self.last_failure_time = None
+        self.last_success_time = None
+        self.is_healthy = True
+        self.failure_threshold = 3  # Mark as unhealthy after 3 consecutive failures
+        self.recovery_time = 300  # 5 minutes to recover from unhealthy state
     
-    async def generate_response(self, query: str, context: Dict[str, Any] = None) -> AIResponse:
-        """Generate AI response."""
-        start_time = time.time()
-        
-        try:
-            response = await self._make_api_call(query, context)
-            latency = (time.time() - start_time) * 1000
-            
-            # Clean the content to remove any extra formatting
-            content = response["content"]
-            if content:
-                # Remove extra whitespace and newlines
-                content = content.strip()
-                # Remove any markdown formatting that might interfere with JSON parsing
-                content = content.replace('```json', '').replace('```', '').strip()
-            
-            return AIResponse(
-                success=True,
-                content=content,
-                provider=self.provider_name,
-                cost=self.cost_per_query,
-                latency_ms=latency,
-                tokens_used=response.get("tokens_used", 0),
-                metadata=response.get("metadata", {})
-            )
-            
-        except Exception as e:
-            latency = (time.time() - start_time) * 1000
-            log_error(e, {"provider": self.provider_name, "query": query[:100]})
-            
-            return AIResponse(
-                success=False,
-                provider=self.provider_name,
-                cost=0.0,
-                latency_ms=latency,
-                error_message=str(e)
-            )
+    def record_success(self):
+        """Record a successful request."""
+        self.success_count += 1
+        self.last_success_time = datetime.now()
+        self.failure_count = 0
+        self.is_healthy = True
+        logger.info(f"✅ [{self.provider_name}] Health check: Success recorded")
     
-    async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Make the actual API call. To be implemented by subclasses."""
-        raise NotImplementedError
-
-
-class GeminiFlashProvider(BaseAIProvider):
-    """Google Gemini Flash provider for simple factual queries."""
+    def record_failure(self, error: str = None):
+        """Record a failed request."""
+        self.failure_count += 1
+        self.last_failure_time = datetime.now()
+        
+        if self.failure_count >= self.failure_threshold:
+            self.is_healthy = False
+            logger.warning(f"⚠️ [{self.provider_name}] Marked as unhealthy after {self.failure_count} failures")
+        
+        logger.error(f"❌ [{self.provider_name}] Failure recorded: {error}")
     
-    def __init__(self):
-        super().__init__("gemini-flash", settings.ai_provider.gemini_flash_cost)
+    def should_retry(self) -> bool:
+        """Check if provider should be retried after being marked unhealthy."""
+        if self.is_healthy:
+            return True
         
-        if not settings.ai_provider.gemini_api_key:
-            raise ValueError("Gemini API key not configured")
+        if not self.last_failure_time:
+            return True
         
-        genai.configure(api_key=settings.ai_provider.gemini_api_key)
-        self.model = genai.GenerativeModel('gemini-1.5-flash')
+        # Check if enough time has passed for recovery
+        time_since_failure = (datetime.now() - self.last_failure_time).total_seconds()
+        if time_since_failure > self.recovery_time:
+            self.is_healthy = True
+            self.failure_count = 0
+            logger.info(f"🔄 [{self.provider_name}] Recovered from unhealthy state")
+            return True
+        
+        return False
     
-    async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Make Gemini API call."""
+    def get_health_score(self) -> float:
+        """Calculate health score (0.0 to 1.0)."""
+        if self.success_count == 0 and self.failure_count == 0:
+            return 1.0  # New provider, assume healthy
         
-        # Create SMS-optimized prompt
-        system_prompt = """You are an AI assistant for SMS users in Africa. Provide concise, accurate answers in 160 characters or less. Focus on facts and practical information. If asked about prices, weather, or simple facts, give direct answers without explanation."""
+        total_requests = self.success_count + self.failure_count
+        if total_requests == 0:
+            return 1.0
         
-        # Add context if available
-        if context:
-            user_location = context.get("location", "")
-            user_language = context.get("language", "en")
-            
-            if user_location:
-                system_prompt += f" User is in {user_location}."
-            if user_language != "en":
-                system_prompt += f" Respond in {user_language} if possible."
+        base_score = self.success_count / total_requests
         
-        full_prompt = f"{system_prompt}\n\nUser: {query}\nAssistant:"
+        # Penalize for recent failures
+        if not self.is_healthy:
+            base_score *= 0.1
         
-        try:
-            # Run in thread pool since Gemini SDK is synchronous
-            loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: self.model.generate_content(
-                    full_prompt,
-                    generation_config=genai.types.GenerationConfig(
-                        temperature=0.1,
-                        max_output_tokens=150,
-                        top_p=0.8,
-                    )
-                )
-            )
-            
-            if not response.text:
-                raise ValueError("Empty response from Gemini")
-            
-            return {
-                "content": response.text.strip(),
-                "tokens_used": len(response.text.split()),  # Approximate
-                "metadata": {
-                    "model": "gemini-1.5-flash",
-                    "finish_reason": "completed"
-                }
-            }
-            
-        except Exception as e:
-            raise Exception(f"Gemini API error: {str(e)}")
-
-
-class ClaudeHaikuProvider(BaseAIProvider):
-    """Anthropic Claude Haiku provider for reasoning and multilingual queries."""
-    
-    def __init__(self):
-        super().__init__("claude-haiku", settings.ai_provider.claude_haiku_cost)
-        
-        if not settings.ai_provider.claude_api_key:
-            raise ValueError("Claude API key not configured")
-        
-        self.client = Anthropic(api_key=settings.ai_provider.claude_api_key)
-    
-    async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Make Claude API call."""
-        
-        # Create context-aware system prompt
-        system_prompt = """You are an AI assistant helping people in Africa via SMS. Provide helpful, concise answers in 160 characters or less. You understand multiple African languages and cultural contexts. Focus on practical advice for farming, health, education, and daily life."""
-        
-        # Add specific context
-        if context:
-            user_location = context.get("location", "")
-            user_language = context.get("language", "en")
-            user_occupation = context.get("occupation", "")
-            
-            context_parts = []
-            if user_location:
-                context_parts.append(f"Location: {user_location}")
-            if user_occupation:
-                context_parts.append(f"Occupation: {user_occupation}")
-            if user_language != "en":
-                context_parts.append(f"Preferred language: {user_language}")
-            
-            if context_parts:
-                system_prompt += f"\n\nUser context: {', '.join(context_parts)}"
-        
-        try:
-            response = await asyncio.to_thread(
-                self.client.messages.create,
-                model="claude-3-haiku-20240307",
-                max_tokens=150,
-                temperature=0.3,
-                system=system_prompt,
-                messages=[
-                    {"role": "user", "content": query}
-                ]
-            )
-            
-            if not response.content:
-                raise ValueError("Empty response from Claude")
-            
-            content = response.content[0].text if response.content else ""
-            
-            return {
-                "content": content.strip(),
-                "tokens_used": response.usage.input_tokens + response.usage.output_tokens,
-                "metadata": {
-                    "model": "claude-3-haiku-20240307",
-                    "input_tokens": response.usage.input_tokens,
-                    "output_tokens": response.usage.output_tokens,
-                    "finish_reason": response.stop_reason
-                }
-            }
-            
-        except Exception as e:
-            raise Exception(f"Claude API error: {str(e)}")
-
-
-class GPT4OMiniProvider(BaseAIProvider):
-    """OpenAI GPT-4o-mini provider for complex analysis."""
-    
-    def __init__(self):
-        super().__init__("gpt-4o-mini", settings.ai_provider.gpt4o_mini_cost)
-        
-        if not settings.ai_provider.openai_api_key:
-            raise ValueError("OpenAI API key not configured")
-        
-        self.client = AsyncOpenAI(api_key=settings.ai_provider.openai_api_key)
-    
-    async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Make OpenAI API call."""
-        
-        # Create comprehensive system prompt
-        system_prompt = """You are an AI assistant for SMS users in Africa. Provide detailed but concise analysis and advice in 160 characters or less. You help with complex problems requiring multi-step reasoning, analysis, and comprehensive guidance."""
-        
-        # Build messages with context
-        messages = [{"role": "system", "content": system_prompt}]
-        
-        if context:
-            context_msg = []
-            if context.get("location"):
-                context_msg.append(f"User location: {context['location']}")
-            if context.get("occupation"):
-                context_msg.append(f"User occupation: {context['occupation']}")
-            if context.get("previous_queries"):
-                context_msg.append(f"Recent topics: {', '.join(context['previous_queries'][-3:])}")
-            
-            if context_msg:
-                messages.append({"role": "system", "content": "Context: " + "; ".join(context_msg)})
-        
-        messages.append({"role": "user", "content": query})
-        
-        try:
-            response = await self.client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=messages,
-                max_tokens=150,
-                temperature=0.4,
-                top_p=0.9
-            )
-            
-            if not response.choices:
-                raise ValueError("Empty response from OpenAI")
-            
-            content = response.choices[0].message.content
-            
-            return {
-                "content": content.strip(),
-                "tokens_used": response.usage.total_tokens,
-                "metadata": {
-                    "model": "gpt-4o-mini",
-                    "input_tokens": response.usage.prompt_tokens,
-                    "output_tokens": response.usage.completion_tokens,
-                    "finish_reason": response.choices[0].finish_reason
-                }
-            }
-            
-        except Exception as e:
-            raise Exception(f"OpenAI API error: {str(e)}")
+        return max(0.0, min(1.0, base_score))
 
 
 class QueryClassifier:
-    """Classifies queries to determine optimal AI provider."""
+    """Classifies queries to determine optimal AI provider using AI."""
     
     def __init__(self):
-        # Keywords for different query types
-        self.simple_factual_keywords = {
-            "en": ["price", "cost", "weather", "temperature", "time", "date", "what is", "how much"],
-            "sw": ["bei", "gharama", "hali ya hewa", "joto", "wakati", "tarehe"],
-            "yo": ["owo", "idiyele", "oju-ojo", "igba", "deede"],
-            "ha": ["farashi", "kudiri", "yanayi", "lokaci", "kwanan wata"],
-            "lg": ["emiwendo", "ssente", "obudde", "ekiseera", "olunaku"]
-        }
-        
-        self.reasoning_keywords = {
-            "en": ["how to", "how do", "advice", "help", "explain", "why", "should i", "best way"],
-            "sw": ["jinsi ya", "namna ya", "ushauri", "msaada", "eleza", "kwa nini"],
-            "yo": ["bawo ni", "iru", "imoran", "iranlowo", "salaye", "kilode"],
-            "ha": ["yadda", "ta yaya", "shawara", "taimako", "bayyana", "me yasa"],
-            "lg": ["engeri", "nga", "okubuuza", "obuyambi", "kunnyonnyola", "lwaki"]
-        }
-        
-        self.complex_keywords = {
-            "en": ["analyze", "compare", "strategy", "plan", "solution", "complex", "multiple", "steps"],
-            "sw": ["changanua", "linganisha", "mkakati", "mpango", "suluhisho", "ngumu", "hatua"],
-            "yo": ["itupalẹ", "fiwekan", "ọgbọn", "ero", "ojutu", "idiju", "ọpọ"],
-            "ha": ["binincika", "kwatanta", "dabara", "shiri", "mafita", "hadaddun", "matakai"],
-            "lg": ["okwekenneenya", "okugeraageranya", "enteekateeka", "okuteekateeka", "ekyokugonjoolamu"]
-        }
+        self.classifier = MessageClassifier()
     
-    def classify_query(self, query: str, detected_language: str = "en") -> QueryType:
-        """Classify query to determine routing."""
-        query_lower = query.lower()
-        
-        # Check for simple factual queries first (cheapest option)
-        simple_keywords = self.simple_factual_keywords.get(detected_language, [])
-        simple_keywords.extend(self.simple_factual_keywords["en"])  # Always include English
-        
-        if any(keyword in query_lower for keyword in simple_keywords):
-            # Additional checks for simple queries
-            if len(query) <= 80 and any(word in query_lower for word in ["price", "bei", "owo", "farashi"]):
-                return QueryType.SIMPLE_FACTUAL
-        
-        # Check for complex analysis keywords
-        complex_keywords = self.complex_keywords.get(detected_language, [])
-        complex_keywords.extend(self.complex_keywords["en"])
-        
-        if any(keyword in query_lower for keyword in complex_keywords):
-            return QueryType.COMPLEX_ANALYSIS
-        
-        # Check for reasoning/advice keywords
-        reasoning_keywords = self.reasoning_keywords.get(detected_language, [])
-        reasoning_keywords.extend(self.reasoning_keywords["en"])
-        
-        if any(keyword in query_lower for keyword in reasoning_keywords):
-            return QueryType.MODERATE_REASONING
-        
-        # Check if multilingual (non-English)
-        if detected_language != "en":
-            return QueryType.MULTILINGUAL
-        
-        # Default to moderate reasoning for general queries
-        return QueryType.MODERATE_REASONING
-    
-    def estimate_complexity_score(self, query: str) -> float:
-        """Estimate query complexity (0.0 = simple, 1.0 = complex)."""
-        score = 0.0
-        
-        # Length factor
-        if len(query) > 100:
-            score += 0.3
-        elif len(query) > 50:
-            score += 0.1
-        
-        # Question complexity
-        question_words = len(re.findall(r'\b(how|why|what|when|where|which|who)\b', query.lower()))
-        score += min(question_words * 0.2, 0.4)
-        
-        # Multiple concepts
-        sentences = len(re.split(r'[.!?]+', query))
-        if sentences > 1:
-            score += 0.2
-        
-        # Conditional language
-        conditionals = len(re.findall(r'\b(if|unless|whether|suppose|assume)\b', query.lower()))
-        score += min(conditionals * 0.3, 0.6)
-        
-        return min(score, 1.0)
+    async def classify_query(self, query: str, phone_number: str = None) -> str:
+        """Classify query using the AI-powered message classifier."""
+        try:
+            result = await self.classifier.classify_message(query, phone_number)
+            # Use the summary or a new query_type field if present
+            # For now, map summary to query_type if possible
+            if hasattr(result, 'query_type') and result.query_type:
+                return result.query_type
+            summary = (result.summary or '').lower()
+            if 'simple' in summary or 'fact' in summary:
+                return 'simple_factual'
+            if 'complex' in summary or 'analysis' in summary:
+                return 'complex_analysis'
+            if 'reasoning' in summary or 'advice' in summary:
+                return 'moderate_reasoning'
+            if 'multilingual' in summary or 'non-english' in summary:
+                return 'multilingual'
+            return 'moderate_reasoning'  # Default fallback
+        except Exception as e:
+            logger.error(f"❌ [QUERY_CLASSIFIER] Classification failed: {e}")
+            return 'moderate_reasoning'  # Safe fallback
 
 
 class AIRouter:
-    """Main AI routing service with cost optimization."""
+    """Main AI routing service with cost optimization and smart fallback."""
     
     def __init__(self):
         self.providers: Dict[str, BaseAIProvider] = {}
+        self.provider_health: Dict[str, ProviderHealth] = {}
         self.classifier = QueryClassifier()
         self.cost_tracker = CostTracker()
         
@@ -394,124 +144,177 @@ class AIRouter:
         try:
             if settings.ai_provider.gemini_api_key:
                 self.providers["gemini-flash"] = GeminiFlashProvider()
-                logger.info("Gemini Flash provider initialized")
+                self.provider_health["gemini-flash"] = ProviderHealth("gemini-flash")
+                logger.info("✅ Gemini Flash provider initialized")
         except Exception as e:
-            logger.warning(f"Failed to initialize Gemini Flash: {e}")
+            logger.warning(f"⚠️ Failed to initialize Gemini Flash: {e}")
         
         try:
             if settings.ai_provider.claude_api_key:
                 self.providers["claude-haiku"] = ClaudeHaikuProvider()
-                logger.info("Claude Haiku provider initialized")
+                self.provider_health["claude-haiku"] = ProviderHealth("claude-haiku")
+                logger.info("✅ Claude Haiku provider initialized")
         except Exception as e:
-            logger.warning(f"Failed to initialize Claude Haiku: {e}")
+            logger.warning(f"⚠️ Failed to initialize Claude Haiku: {e}")
         
         try:
             if settings.ai_provider.openai_api_key:
                 self.providers["gpt-4o-mini"] = GPT4OMiniProvider()
-                logger.info("GPT-4o-mini provider initialized")
+                self.provider_health["gpt-4o-mini"] = ProviderHealth("gpt-4o-mini")
+                logger.info("✅ GPT-4o-mini provider initialized")
         except Exception as e:
-            logger.warning(f"Failed to initialize GPT-4o-mini: {e}")
+            logger.warning(f"⚠️ Failed to initialize GPT-4o-mini: {e}")
         
         if not self.providers:
             raise RuntimeError("No AI providers could be initialized")
         
-        logger.info(f"AI Router initialized with providers: {list(self.providers.keys())}")
+        logger.info(f"🚀 AI Router initialized with providers: {list(self.providers.keys())}")
     
-    def select_provider(self, query: str, detected_language: str = "en", 
-                       context: Dict[str, Any] = None) -> str:
-        """Select optimal AI provider based on query analysis."""
+    def _get_healthy_providers(self) -> List[str]:
+        """Get list of healthy providers sorted by health score."""
+        healthy_providers = []
         
-        if not settings.ai_provider.ai_routing_enabled:
-            # If routing is disabled, use first available provider
-            return next(iter(self.providers.keys()))
+        for provider_name, health in self.provider_health.items():
+            if health.should_retry():
+                healthy_providers.append((provider_name, health.get_health_score()))
         
-        query_type = self.classifier.classify_query(query, detected_language)
-        
-        # Routing logic based on PRD specifications
-        if query_type == QueryType.SIMPLE_FACTUAL:
-            # Price, weather, basic facts -> Gemini Flash (cheapest)
-            if "gemini-flash" in self.providers:
-                return "gemini-flash"
-        
-        elif query_type == QueryType.MULTILINGUAL:
-            # Non-English queries -> Claude Haiku (better multilingual support)
-            if "claude-haiku" in self.providers:
-                return "claude-haiku"
-        
-        elif query_type == QueryType.COMPLEX_ANALYSIS:
-            # Complex reasoning -> GPT-4o-mini (most capable)
-            if "gpt-4o-mini" in self.providers:
-                return "gpt-4o-mini"
-        
-        # Default: moderate reasoning -> Claude Haiku (good balance)
-        if "claude-haiku" in self.providers:
-            return "claude-haiku"
-        
-        # Fallback to any available provider
-        return next(iter(self.providers.keys()))
+        # Sort by health score (highest first)
+        healthy_providers.sort(key=lambda x: x[1], reverse=True)
+        return [name for name, score in healthy_providers]
     
-    async def process_query(self, query: str, user_id: str, 
-                          detected_language: str = "en",
-                          context: Dict[str, Any] = None) -> AIResponse:
+    async def select_provider(self, query: str, phone_number: str = None, context: Dict[str, Any] = None) -> str:
+        """Select optimal AI provider based on AI-driven query analysis and health."""
+        try:
+            query_type = await self.classifier.classify_query(query, phone_number)
+            healthy_providers = self._get_healthy_providers()
+            
+            if not healthy_providers:
+                logger.error("❌ No healthy providers available")
+                return list(self.providers.keys())[0]  # Return first available as last resort
+            
+            logger.info(f"🔍 [ROUTER] Query type: {query_type}, Healthy providers: {healthy_providers}")
+            
+            # Routing logic based on AI classification and health
+            if query_type == "simple_factual":
+                for provider in healthy_providers:
+                    if provider == "gemini-flash":
+                        return provider
+            elif query_type == "multilingual":
+                for provider in healthy_providers:
+                    if provider == "claude-haiku":
+                        return provider
+            elif query_type == "complex_analysis":
+                for provider in healthy_providers:
+                    if provider == "gpt-4o-mini":
+                        return provider
+            
+            # Fallback to best healthy provider
+            return healthy_providers[0]
+            
+        except Exception as e:
+            logger.error(f"❌ [ROUTER] Provider selection failed: {e}")
+            healthy_providers = self._get_healthy_providers()
+            return healthy_providers[0] if healthy_providers else list(self.providers.keys())[0]
+    
+    async def process_query(self, query: str, user_id: str, phone_number: str = None, context: Dict[str, Any] = None) -> AIResponse:
         """Process query with optimal provider selection."""
         
         # Select provider
-        provider_name = self.select_provider(query, detected_language, context)
+        provider_name = await self.select_provider(query, phone_number, context)
         provider = self.providers[provider_name]
         
+        logger.info(f"🎯 [ROUTER] Selected provider: {provider_name}")
+        
         # Check cost limits
-        if not self.cost_tracker.can_afford_query(user_id, provider.cost_per_query):
+        if not self.cost_tracker.can_afford_query(user_id, provider.cost_per_token):
             return AIResponse(
-                success=False,
-                error_message="Query would exceed cost limits",
-                provider=provider_name
+                content="",
+                provider=provider_name,
+                model="",
+                cost=0.0,
+                tokens_used=0,
+                error="Query would exceed cost limits"
             )
         
         # Generate response
-        response = await provider.generate_response(query, context)
-        
-        # Track costs and performance
-        if response.success:
+        try:
+            response = await provider.generate_response(query, context)
+            
+            # Track success/failure
+            if not response.error:
+                self.provider_health[provider_name].record_success()
             self.cost_tracker.record_query_cost(user_id, response.cost)
             log_ai_query(query, provider_name, response.cost, response.latency_ms)
+            logger.info(f"✅ [ROUTER] {provider_name} succeeded")
+        except Exception as e:
+            self.provider_health[provider_name].record_failure(str(e))
+            logger.error(f"❌ [ROUTER] {provider_name} exception: {e}")
+            return AIResponse(
+                content="",
+                provider=provider_name,
+                model="",
+                cost=0.0,
+                tokens_used=0,
+                error=f"Provider error: {str(e)}"
+            )
         
         return response
     
-    async def process_with_fallback(self, query: str, user_id: str,
-                                  detected_language: str = "en",
-                                  context: Dict[str, Any] = None) -> AIResponse:
-        """Process query with automatic fallback to other providers."""
+    async def process_with_fallback(self, query: str, user_id: str, phone_number: str = None, context: Dict[str, Any] = None) -> AIResponse:
+        """Process query with intelligent fallback to other providers."""
         
-        # Try primary provider
-        response = await self.process_query(query, user_id, detected_language, context)
+        logger.info(f"🚀 [ROUTER] Starting query processing with fallback")
         
-        if response.success:
-            return response
+        # Get all healthy providers
+        healthy_providers = self._get_healthy_providers()
         
-        # Try fallback providers
-        primary_provider = self.select_provider(query, detected_language, context)
+        if not healthy_providers:
+            logger.error("❌ [ROUTER] No healthy providers available")
+            return AIResponse(
+                content="",
+                provider="",
+                model="",
+                cost=0.0,
+                tokens_used=0,
+                error="All AI providers are currently unavailable"
+            )
         
-        for provider_name in self.providers:
-            if provider_name == primary_provider:
-                continue  # Skip the one we already tried
-            
-            logger.info(f"Attempting fallback to {provider_name}")
-            
+        # Try each healthy provider in order
+        for provider_name in healthy_providers:
+            logger.info(f"🔄 [ROUTER] Attempting provider: {provider_name}")
             provider = self.providers[provider_name]
-            if not self.cost_tracker.can_afford_query(user_id, provider.cost_per_query):
+            # Check cost limits
+            if not self.cost_tracker.can_afford_query(user_id, provider.cost_per_token):
+                logger.warning(f"⚠️ [ROUTER] {provider_name} exceeds cost limits, skipping")
                 continue
-            
-            fallback_response = await provider.generate_response(query, context)
-            
-            if fallback_response.success:
-                self.cost_tracker.record_query_cost(user_id, fallback_response.cost)
-                log_ai_query(query, provider_name, fallback_response.cost, fallback_response.latency_ms)
-                logger.info(f"Fallback to {provider_name} succeeded")
-                return fallback_response
+            try:
+                response = await provider.generate_response(query, context)
+                if not response.error:
+                    # Success!
+                    self.provider_health[provider_name].record_success()
+                    self.cost_tracker.record_query_cost(user_id, response.cost)
+                    log_ai_query(query, provider_name, response.cost, response.latency_ms)
+                    logger.info(f"✅ [ROUTER] {provider_name} succeeded on attempt")
+                    return response
+                else:
+                    # Provider failed
+                    self.provider_health[provider_name].record_failure(response.error)
+                    logger.warning(f"⚠️ [ROUTER] {provider_name} failed: {response.error}")
+            except Exception as e:
+                # Provider exception
+                self.provider_health[provider_name].record_failure(str(e))
+                logger.error(f"❌ [ROUTER] {provider_name} exception: {e}")
         
         # All providers failed
-        logger.error("All AI providers failed for query")
-        return response  # Return the original failure
+        logger.error("❌ [ROUTER] All AI providers failed for query")
+        return AIResponse(
+            content="",
+            provider="",
+            model="",
+            cost=0.0,
+            tokens_used=0,
+            error="All AI providers are currently experiencing issues. Please try again later."
+        )
     
     def get_available_providers(self) -> List[str]:
         """Get list of available providers."""
@@ -520,6 +323,20 @@ class AIRouter:
     def get_provider_costs(self) -> Dict[str, float]:
         """Get cost mapping for all providers."""
         return {name: provider.cost_per_query for name, provider in self.providers.items()}
+    
+    def get_provider_health_status(self) -> Dict[str, Dict[str, Any]]:
+        """Get health status of all providers."""
+        status = {}
+        for provider_name, health in self.provider_health.items():
+            status[provider_name] = {
+                "is_healthy": health.is_healthy,
+                "health_score": health.get_health_score(),
+                "success_count": health.success_count,
+                "failure_count": health.failure_count,
+                "last_success": health.last_success_time.isoformat() if health.last_success_time else None,
+                "last_failure": health.last_failure_time.isoformat() if health.last_failure_time else None
+            }
+        return status
 
 
 class CostTracker:

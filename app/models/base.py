@@ -214,6 +214,28 @@ class SMSMessage(BaseModelWithId):
     }
 
 
+class AIMetaData(BaseModel):
+    """AI response metadata for structured output."""
+    provider: str = Field(..., description="AI provider used (gemini-flash, claude-haiku, gpt-4o-mini)")
+    model: str = Field(..., description="Specific model version used")
+    cost: float = Field(..., description="Actual cost charged by provider")
+    tokens_used: int = Field(..., description="Total tokens used (input + output)")
+    input_tokens: Optional[int] = Field(None, description="Input tokens")
+    output_tokens: Optional[int] = Field(None, description="Output tokens")
+    latency_ms: float = Field(..., description="Response time in milliseconds")
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    request_id: Optional[str] = Field(None, description="Unique request identifier")
+    user_id: Optional[str] = Field(None, description="User ID")
+    language: Optional[str] = Field(None, description="Detected language")
+    query_complexity: Optional[str] = Field(None, description="Query complexity classification")
+    confidence_score: Optional[float] = Field(None, description="AI confidence in response")
+    fallback_used: bool = Field(False, description="Whether fallback provider was used")
+    error_type: Optional[str] = Field(None, description="Error type if any")
+    cache_hit: bool = Field(False, description="Whether response came from cache")
+    rate_limit_status: Optional[str] = Field(None, description="Rate limit status")
+    provider_status: Optional[str] = Field(None, description="Provider health status")
+
+
 class AIQuery(BaseModelWithId):
     """AI query and response model."""
     
@@ -234,6 +256,12 @@ class AIQuery(BaseModelWithId):
     formatted_response: str = Field(..., description="SMS-formatted response")
     response_time_ms: float = Field(..., description="Response time in milliseconds")
     
+    # Structured response data
+    structured_response: Optional[Dict[str, Any]] = Field(None, description="Structured response from AI (message, summary, confidence)")
+    
+    # Enhanced metadata
+    ai_metadata: Optional[AIMetaData] = Field(None, description="Comprehensive AI metadata")
+    
     # Quality metrics
     success: bool = Field(True, description="Whether query was successful")
     error_message: Optional[str] = Field(None, description="Error message if failed")
@@ -251,7 +279,12 @@ class AIQuery(BaseModelWithId):
                 "ai_provider": "gemini-flash",
                 "query_cost": 0.00010,
                 "ai_response": "Current maize price in Nairobi: KES 45/kg",
-                "response_time_ms": 850.5
+                "response_time_ms": 850.5,
+                "structured_response": {
+                    "message": "Current maize price in Nairobi: KES 45/kg",
+                    "summary": "Provided current maize price for Nairobi",
+                    "confidence": 0.95
+                }
             }
         }
     }

@@ -20,7 +20,7 @@ from ..services.analytics_service import analytics_service, AnalyticsContext
 from ..services.cost_tracker import cost_tracker
 from ..services.consent_service import sms_consent_service
 from ..services.message_classifier import message_classifier, NextAction
-from ..models.base import SMSMessage
+from ..models.base import SMSMessage, AIQuery, AIMetaData
 
 
 @dataclass
@@ -280,6 +280,11 @@ class QueueProcessor:
                     request.original_message,
                     formatted_response,
                     request.detected_language
+                )
+                
+                # Store AI query with structured response and metadata
+                await self._store_ai_query_with_metadata(
+                    request, ai_response, formatted_response, task_id
                 )
                 
                 # Update test task with completion if in test mode
@@ -554,6 +559,85 @@ class QueueProcessor:
                 "phone_number": request.phone_number
             })
             raise
+
+    async def _store_ai_query_with_metadata(
+        self, 
+        request: AIProcessingRequest, 
+        ai_response, 
+        formatted_response: str,
+        task_id: Optional[str] = None
+    ):
+        """Store AI query with structured response and comprehensive metadata."""
+        try:
+            from motor.motor_asyncio import AsyncIOMotorClient
+            from ..core.config import settings
+            
+            mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+            db = mongo_client.sms_ai_service
+            ai_queries = db.ai_queries
+            
+            # Parse structured response if available
+            structured_response = None
+            if ai_response.content:
+                try:
+                    import json
+                    # Try to parse as JSON if it's structured
+                    parsed_content = json.loads(ai_response.content)
+                    if isinstance(parsed_content, dict) and "message" in parsed_content:
+                        structured_response = parsed_content
+                except (json.JSONDecodeError, TypeError):
+                    # Not JSON, use as plain text
+                    pass
+            
+            # Create metadata object
+            ai_metadata = AIMetaData(
+                provider=ai_response.provider,
+                model=ai_response.metadata.get("model", "unknown"),
+                cost=ai_response.cost or 0.0,
+                tokens_used=ai_response.tokens_used or 0,
+                input_tokens=ai_response.metadata.get("input_tokens"),
+                output_tokens=ai_response.metadata.get("output_tokens"),
+                latency_ms=ai_response.latency_ms,
+                timestamp=datetime.now(timezone.utc),
+                request_id=task_id,
+                user_id=request.user_id,
+                language=request.detected_language,
+                query_complexity=request.classification_result.get("query_complexity"),
+                confidence_score=structured_response.get("confidence") if structured_response else None,
+                fallback_used=ai_response.metadata.get("fallback_used", False),
+                error_type=ai_response.error_message,
+                cache_hit=ai_response.metadata.get("cache_hit", False),
+                rate_limit_status=ai_response.metadata.get("rate_limit_status"),
+                provider_status=ai_response.metadata.get("provider_status", "healthy")
+            )
+            
+            # Create AI query document
+            ai_query_doc = AIQuery(
+                user_id=request.user_id,
+                phone_number=request.phone_number,
+                original_query=request.original_message,
+                processed_query=request.normalized_message,
+                detected_language=request.detected_language,
+                ai_provider=ai_response.provider,
+                routing_reason=request.classification_result.get("routing_reason", "auto_routed"),
+                query_cost=ai_response.cost or 0.0,
+                ai_response=ai_response.content or "",
+                formatted_response=formatted_response,
+                response_time_ms=ai_response.latency_ms,
+                structured_response=structured_response,
+                ai_metadata=ai_metadata,
+                success=ai_response.success,
+                error_message=ai_response.error_message,
+                session_id=request.user_id,  # Using user_id as session_id for now
+                context_used=request.classification_result.get("context_used", {})
+            )
+            
+            await ai_queries.insert_one(ai_query_doc.dict(by_alias=True))
+            logger.info(f"AI query stored with metadata for {request.phone_number}")
+            
+        except Exception as e:
+            logger.error(f"Failed to store AI query with metadata: {e}")
+            # Don't fail the main process if storage fails
 
 
 # Global queue processor instance

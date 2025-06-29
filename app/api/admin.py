@@ -1152,4 +1152,24 @@ async def get_test_ai_task(
         raise
     except Exception as e:
         log_error(e, {"operation": "get_test_ai_task", "task_id": task_id})
-        raise HTTPException(status_code=500, detail="Failed to get test task") 
+        raise HTTPException(status_code=500, detail="Failed to get test task")
+
+
+@router.get("/providers/health")
+async def get_provider_health():
+    """Get health status of all AI providers."""
+    try:
+        from ..services.ai_router import ai_router
+        health_status = ai_router.get_provider_health_status()
+        return {
+            "success": True,
+            "data": health_status,
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        log_error(e, {"operation": "get_provider_health"})
+        return {
+            "success": False,
+            "error": str(e),
+            "timestamp": datetime.now().isoformat()
+        } 

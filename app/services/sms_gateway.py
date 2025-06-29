@@ -215,7 +215,7 @@ class AfricasTalkingSMSProvider(BaseSMSProvider):
             results = []
             
             for segment in segments:
-                result = await self._send_single_sms(phone_number, segment)
+                result = await self._send_single_sms(phone_number, segment, **kwargs)
                 results.append(result)
                 
                 if not result.success:
@@ -241,7 +241,7 @@ class AfricasTalkingSMSProvider(BaseSMSProvider):
                 status=SMSDeliveryStatus.FAILED
             )
     
-    async def _send_single_sms(self, phone_number: str, message: str) -> SMSResponse:
+    async def _send_single_sms(self, phone_number: str, message: str, **kwargs) -> SMSResponse:
         """Send a single SMS segment."""
         headers = {
             "apiKey": self.api_key,
@@ -394,11 +394,12 @@ class TwilioSMSProvider(BaseSMSProvider):
         try:
             # Run Twilio call in thread pool since it's synchronous
             loop = asyncio.get_event_loop()
+            from_number = kwargs.get("from", settings.sms_gateway.twilio_phone_number)
             twilio_message = await loop.run_in_executor(
                 None,
                 lambda: self.client.messages.create(
                     body=message,
-                    from_=kwargs.get("from", None),  # Twilio phone number or service
+                    from_=from_number,  # Twilio phone number or service
                     to=phone_number
                 )
             )

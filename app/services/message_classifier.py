@@ -9,10 +9,10 @@ from typing import Dict, Any, Optional
 from enum import Enum
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 
 from ..core.config import settings
 from ..core.logging import logger, log_error
-from ..services.ai_router import ai_router
 
 
 class NextAction(str, Enum):
@@ -56,11 +56,11 @@ class MessageClassifier:
 
 Analyze the following SMS message and respond with a JSON object in this exact format:
 
-{
+{{
   "message": "The main message or decision.",
   "summary": "A one-sentence summary of the action.",
   "confidence": float (between 0.1 and 1.0)
-}
+}}
 
 Guidelines:
 - "message": Should describe the action or classification taken (e.g., "AI processing required", "Privacy command detected").
@@ -88,60 +88,172 @@ Respond with ONLY the JSON object, no additional text.'''
             # Check for conversation interruption
             is_interruption = self._check_for_interruption(phone_number, message)
             
-            # Use the fastest/cheapest AI model for classification
-            classification_response = await ai_router.process_with_fallback(
-                query=self.classification_prompt.format(message=message),
-                user_id=f"classifier_{phone_number}" if phone_number else "classifier",
-                detected_language="en",  # Classification prompt is in English
-                context={
-                    "classification": True,
-                    "phone_number": phone_number,
-                    "message_length": len(message),
-                    "is_interruption": is_interruption
-                }
-            )
-            
-            if not classification_response.success:
+            # LATE IMPORT to avoid circular import
+            logger.info(f"🤖 [AI_CLASSIFIER] About to import AI router")
+            try:
+                from ..services.ai_router import ai_router
+                logger.info(f"🤖 [AI_CLASSIFIER] AI router imported successfully")
+            except Exception as import_error:
+                logger.error(f"❌ [AI_CLASSIFIER] Failed to import AI router: {import_error}")
+                logger.error(f"❌ [AI_CLASSIFIER] Import error type: {type(import_error)}")
+                import traceback
+                logger.error(f"❌ [AI_CLASSIFIER] Import error traceback: {traceback.format_exc()}")
                 # Fallback to basic classification
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed due to import error, using fallback")
+                return self._fallback_classification(message, is_interruption)
+            
+            logger.info(f"🤖 [AI_CLASSIFIER] Sending classification prompt to AI router")
+            
+            # Debug: Check if prompt formatting works
+            try:
+                formatted_prompt = self.classification_prompt.format(message=message)
+                logger.info(f"🤖 [AI_CLASSIFIER] Prompt formatted successfully: {formatted_prompt}")
+            except Exception as prompt_error:
+                logger.error(f"❌ [AI_CLASSIFIER] Failed to format prompt: {prompt_error}")
+                logger.error(f"❌ [AI_CLASSIFIER] Prompt error type: {type(prompt_error)}")
+                import traceback
+                logger.error(f"❌ [AI_CLASSIFIER] Prompt error traceback: {traceback.format_exc()}")
+                # Fallback to basic classification
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed due to prompt error, using fallback")
+                return self._fallback_classification(message, is_interruption)
+            
+            # Debug: Check if AI router and method exist
+            logger.info(f"🤖 [AI_CLASSIFIER] AI router object: {ai_router}")
+            logger.info(f"🤖 [AI_CLASSIFIER] AI router type: {type(ai_router)}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Has process_with_fallback: {hasattr(ai_router, 'process_with_fallback')}")
+            
+            # Use the fastest/cheapest AI model for classification
+            try:
+                classification_response = await ai_router.process_with_fallback(
+                    query=formatted_prompt,
+                    user_id=f"classifier_{phone_number}" if phone_number else "classifier",
+                    phone_number=phone_number,
+                    context={
+                        "classification": True,
+                        "phone_number": phone_number,
+                        "message_length": len(message),
+                        "is_interruption": is_interruption
+                    }
+                )
+                logger.info(f"🤖 [AI_CLASSIFIER] AI router call completed successfully")
+            except Exception as router_error:
+                logger.error(f"❌ [AI_CLASSIFIER] AI router call failed: {router_error}")
+                logger.error(f"❌ [AI_CLASSIFIER] Router error type: {type(router_error)}")
+                import traceback
+                logger.error(f"❌ [AI_CLASSIFIER] Router error traceback: {traceback.format_exc()}")
+                # Fallback to basic classification
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using fallback")
+                return self._fallback_classification(message, is_interruption)
+            
+            logger.info(f"🤖 [AI_CLASSIFIER] AI Response received:")
+            logger.info(f"🤖 [AI_CLASSIFIER] Content: {repr(classification_response.content)}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Error: {classification_response.error}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Provider: {classification_response.provider}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Model: {classification_response.model}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Cost: {classification_response.cost}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Tokens: {classification_response.tokens_used}")
+            logger.info(f"🤖 [AI_CLASSIFIER] Latency: {classification_response.latency_ms}ms")
+            
+            # Debug: Check if content contains problematic characters
+            if classification_response.content:
+                contains_newlines = '\n' in classification_response.content
+                contains_literal_backslash_n = '\\n' in classification_response.content
+                logger.info(f"🤖 [AI_CLASSIFIER] Content length: {len(classification_response.content)}")
+                logger.info(f"🤖 [AI_CLASSIFIER] Content contains newlines: {contains_newlines}")
+                logger.info(f"🤖 [AI_CLASSIFIER] Content contains literal \\n: {contains_literal_backslash_n}")
+                logger.info(f"🤖 [AI_CLASSIFIER] First 100 chars: {repr(classification_response.content[:100])}")
+            
+            if classification_response.error:
+                # Fallback to basic classification
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using fallback")
                 return self._fallback_classification(message, is_interruption)
             
             # Parse the JSON response
             try:
                 cleaned_content = classification_response.content.strip()
-                cleaned_content = cleaned_content.strip()
+                logger.info(f"🧹 [AI_CLASSIFIER] Cleaning content: {repr(cleaned_content)}")
+                
+                # Handle literal newline characters in JSON
+                if '\\n' in cleaned_content:
+                    # Replace literal \n with actual newlines
+                    cleaned_content = cleaned_content.replace('\\n', '\n')
+                    logger.info(f"🧹 [AI_CLASSIFIER] Fixed newlines: {repr(cleaned_content)}")
+                
+                # Try to find JSON content if there's extra text
                 json_start = cleaned_content.find('{')
                 json_end = cleaned_content.rfind('}') + 1
                 if json_start != -1 and json_end > json_start:
                     cleaned_content = cleaned_content[json_start:json_end]
-                classification_data = json.loads(cleaned_content)
-                # Validate required fields
-                required_fields = ["message", "summary", "confidence"]
-                for field in required_fields:
-                    if field not in classification_data:
-                        raise ValueError(f"Missing required field: {field}")
-                confidence = float(classification_data["confidence"])
-                if not (0.1 <= confidence <= 1.0):
-                    confidence = max(0.1, min(1.0, confidence))
+                    logger.info(f"🧹 [AI_CLASSIFIER] Extracted JSON: {repr(cleaned_content)}")
+                
+                # Clean the JSON string to remove problematic whitespace
+                # This handles cases where the AI returns JSON with extra formatting
+                # Remove extra whitespace around colons and commas
+                cleaned_content = re.sub(r'\s*:\s*', ':', cleaned_content)
+                cleaned_content = re.sub(r'\s*,\s*', ',', cleaned_content)
+                # Ensure proper spacing around braces
+                cleaned_content = re.sub(r'{\s*', '{', cleaned_content)
+                cleaned_content = re.sub(r'\s*}', '}', cleaned_content)
+                cleaned_content = re.sub(r'\s*{\s*', '{', cleaned_content)
+                cleaned_content = re.sub(r'\s*}\s*', '}', cleaned_content)
+                
+                logger.info(f"🧹 [AI_CLASSIFIER] Final cleaned JSON: {repr(cleaned_content)}")
+                
+                data = json.loads(cleaned_content)
+                logger.info(f"✅ [AI_CLASSIFIER] Successfully parsed JSON: {data}")
+                
+                # Expecting: {"message": ..., "summary": ..., "confidence": ...}
+                message = data.get("message", "")
+                summary = data.get("summary", "")
+                confidence = float(data.get("confidence", 0.0))
+                
+                logger.info(f"📊 [AI_CLASSIFIER] Parsed fields - message: '{message}', summary: '{summary}', confidence: {confidence}")
+                
+                if not message or not summary:
+                    raise ValueError("Missing required fields in classification response")
+                
                 # Default next_action to PROCESS_AI for now (can be improved with more logic)
                 next_action = NextAction.PROCESS_AI
                 previous_context = None
                 if is_interruption and phone_number:
                     previous_context = self._get_previous_context(phone_number)
-                return ClassificationResult(
+                
+                result = ClassificationResult(
                     success=True,
-                    message=str(classification_data["message"]),
+                    message=message,
                     reasoning="",  # Not provided in new schema
                     confidence=confidence,
                     next_action=next_action,
-                    summary=str(classification_data["summary"]),
+                    summary=summary,
                     is_interruption=is_interruption,
                     previous_context=previous_context
                 )
-            except (json.JSONDecodeError, ValueError, KeyError) as e:
-                logger.warning(f"Failed to parse classification response: {e}. Response content: {classification_response.content[:200]}")
-                return self._fallback_classification(message, is_interruption)
+                
+                logger.info(f"✅ [AI_CLASSIFIER] Classification result created successfully")
+                return result
+                
+            except Exception as e:
+                logger.error(f"❌ [AI_CLASSIFIER] Failed to parse classification response: {e}")
+                logger.error(f"❌ [AI_CLASSIFIER] Raw content that failed: {repr(classification_response.content)}")
+                logger.error(f"❌ [AI_CLASSIFIER] Error type: {type(e)}")
+                logger.error(f"❌ [AI_CLASSIFIER] Error args: {e.args}")
+                import traceback
+                logger.error(f"❌ [AI_CLASSIFIER] Traceback: {traceback.format_exc()}")
+                raise
         except Exception as e:
-            log_error(e, {"operation": "classify_message", "message": message[:50]})
+            # Create a safe error context without problematic keys
+            safe_context = {
+                "operation": "classify_message",
+                "message": message[:50] if message else "",
+                "error_type": type(e).__name__,
+                "error_message": str(e)
+            }
+            
+            # Log the error safely without using the problematic log_error function
+            logger.error(f"❌ [AI_CLASSIFIER] Classification failed: {e}")
+            logger.error(f"❌ [AI_CLASSIFIER] Error type: {type(e).__name__}")
+            logger.error(f"❌ [AI_CLASSIFIER] Error message: {str(e)}")
+            
             return ClassificationResult(
                 success=False,
                 message="Classification failed",

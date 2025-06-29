@@ -30,3 +30,4 @@ Begin each request with "LETS GOOOOOO!"
 
 - Ensure any related documentation files or markdown docs are updated when necessary
 - We prefer to test code by ensuring `./start.sh --dev` runs successfully and upon it running successfully without any errors, organize all changes and additions into meaningful git commits with clear git messages. 
+- We prefer to prioritize using specialized AI agentcs for complexed functionality thaat initiates the orchestraction of different AI providers.
