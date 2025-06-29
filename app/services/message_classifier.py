@@ -24,6 +24,8 @@ class NextAction(str, Enum):
     ERROR = "error"
     UNSUPPORTED = "unsupported"
     INTERRUPTION = "interruption"  # New action for message interruptions
+    MEMORY_QUERY = "memory_query"  # New action for memory/previous conversation queries
+    INTRODUCTION = "introduction"  # New action for onboarding/welcome/intro requests
 
 
 @dataclass
@@ -52,7 +54,7 @@ class MessageClassifier:
     
     def _load_classification_prompt(self) -> str:
         """Load the classification prompt template."""
-        return '''You are an AI message classifier for an SMS-based AI service. Your job is to analyze incoming SMS messages and determine the appropriate action to take.
+        return '''You are an AI message classifier for Zara, a friendly SMS-based AI assistant for users across Africa. Your job is to analyze incoming SMS messages and determine the appropriate action to take.
 
 Analyze the following SMS message and respond with a JSON object in this exact format:
 
@@ -62,9 +64,64 @@ Analyze the following SMS message and respond with a JSON object in this exact f
   "confidence": float (between 0.1 and 1.0)
 }}
 
+CLASSIFICATION GUIDELINES:
+
+1. PROCESS_AI: Standard questions, requests for information, advice, translations, etc.
+2. PRIVACY_COMMAND: Commands related to privacy settings, data deletion, etc.
+3. CONSENT_COMMAND: Commands related to consent management, opt-in/opt-out
+4. SPAM: Unwanted messages, advertisements, inappropriate content
+5. ERROR: Messages that are too short, unclear, or contain errors
+6. UNSUPPORTED: Messages that don't fit any category
+7. INTERRUPTION: Messages sent while another conversation is active
+8. MEMORY_QUERY: Questions about previous conversations, asking what was said before, requesting conversation history, etc.
+9. INTRODUCTION: Requests for an introduction, onboarding, or "who are you" type questions, or when a new user first messages the system.
+
+FEW-SHOT EXAMPLES:
+
+INTRODUCTION EXAMPLES:
+- "Who are you?" → INTRODUCTION
+- "What can you do?" → INTRODUCTION
+- "Tell me about yourself" → INTRODUCTION
+- "How does this work?" → INTRODUCTION
+- "Hi, I'm new here" → INTRODUCTION
+- "Who is Zara?" → INTRODUCTION
+- "What is this service?" → INTRODUCTION
+
+MEMORY QUERY EXAMPLES:
+- "What was the last question I asked?" → MEMORY_QUERY
+- "What did you tell me before?" → MEMORY_QUERY
+- "Can you remind me what we talked about?" → MEMORY_QUERY
+- "What was my previous message?" → MEMORY_QUERY
+- "Show me our conversation history" → MEMORY_QUERY
+- "What did I ask you earlier?" → MEMORY_QUERY
+- "Tell me about our last conversation" → MEMORY_QUERY
+- "What did we discuss before?" → MEMORY_QUERY
+
+PRIVACY/CONSENT EXAMPLES:
+- "help" → PRIVACY_COMMAND
+- "privacy" → PRIVACY_COMMAND
+- "delete my data" → PRIVACY_COMMAND
+- "opt out" → PRIVACY_COMMAND
+- "consent" → CONSENT_COMMAND
+- "tracking" → CONSENT_COMMAND
+- "analytics" → CONSENT_COMMAND
+
+SPAM EXAMPLES:
+- "buy now" → SPAM
+- "click here" → SPAM
+- "limited time offer" → SPAM
+- "free money" → SPAM
+- "winner" → SPAM
+
+STANDARD AI EXAMPLES:
+- "What's the weather?" → PROCESS_AI
+- "How do I grow tomatoes?" → PROCESS_AI
+- "Translate hello to Spanish" → PROCESS_AI
+- "What is the capital of Kenya?" → PROCESS_AI
+
 Guidelines:
-- "message": Should describe the action or classification taken (e.g., "AI processing required", "Privacy command detected").
-- "summary": A brief summary of the classification (e.g., "Standard AI query", "Privacy management command").
+- "message": Should describe the action or classification taken (e.g., "AI processing required", "Memory query detected").
+- "summary": A brief summary of the classification (e.g., "Standard AI query", "Memory/previous conversation request").
 - "confidence": A score between 0.1 and 1.0 indicating how confident you are in this classification.
 
 SMS Message to classify: "{message}"
@@ -98,9 +155,9 @@ Respond with ONLY the JSON object, no additional text.'''
                 logger.error(f"❌ [AI_CLASSIFIER] Import error type: {type(import_error)}")
                 import traceback
                 logger.error(f"❌ [AI_CLASSIFIER] Import error traceback: {traceback.format_exc()}")
-                # Fallback to basic classification
-                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed due to import error, using fallback")
-                return self._fallback_classification(message, is_interruption)
+                # Use AI fallback classification instead of static keyword matching
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using AI fallback")
+                return await self._ai_fallback_classification(message, is_interruption)
             
             logger.info(f"🤖 [AI_CLASSIFIER] Sending classification prompt to AI router")
             
@@ -113,9 +170,9 @@ Respond with ONLY the JSON object, no additional text.'''
                 logger.error(f"❌ [AI_CLASSIFIER] Prompt error type: {type(prompt_error)}")
                 import traceback
                 logger.error(f"❌ [AI_CLASSIFIER] Prompt error traceback: {traceback.format_exc()}")
-                # Fallback to basic classification
-                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed due to prompt error, using fallback")
-                return self._fallback_classification(message, is_interruption)
+                # Use AI fallback classification instead of static keyword matching
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using AI fallback")
+                return await self._ai_fallback_classification(message, is_interruption)
             
             # Debug: Check if AI router and method exist
             logger.info(f"🤖 [AI_CLASSIFIER] AI router object: {ai_router}")
@@ -141,9 +198,9 @@ Respond with ONLY the JSON object, no additional text.'''
                 logger.error(f"❌ [AI_CLASSIFIER] Router error type: {type(router_error)}")
                 import traceback
                 logger.error(f"❌ [AI_CLASSIFIER] Router error traceback: {traceback.format_exc()}")
-                # Fallback to basic classification
-                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using fallback")
-                return self._fallback_classification(message, is_interruption)
+                # Use AI fallback classification instead of static keyword matching
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using AI fallback")
+                return await self._ai_fallback_classification(message, is_interruption)
             
             logger.info(f"🤖 [AI_CLASSIFIER] AI Response received:")
             logger.info(f"🤖 [AI_CLASSIFIER] Content: {repr(classification_response.content)}")
@@ -164,9 +221,9 @@ Respond with ONLY the JSON object, no additional text.'''
                 logger.info(f"🤖 [AI_CLASSIFIER] First 100 chars: {repr(classification_response.content[:100])}")
             
             if classification_response.error:
-                # Fallback to basic classification
-                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using fallback")
-                return self._fallback_classification(message, is_interruption)
+                # Use AI fallback classification instead of static keyword matching
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using AI fallback")
+                return await self._ai_fallback_classification(message, is_interruption)
             
             # Parse the JSON response
             try:
@@ -212,9 +269,31 @@ Respond with ONLY the JSON object, no additional text.'''
                 if not message or not summary:
                     raise ValueError("Missing required fields in classification response")
                 
-                # Default next_action to PROCESS_AI for now (can be improved with more logic)
-                next_action = NextAction.PROCESS_AI
+                # Determine next_action based on the message content and summary
+                next_action = NextAction.PROCESS_AI  # Default
                 previous_context = None
+                
+                # Check for memory query indicators in the message
+                message_lower = message.lower()
+                summary_lower = summary.lower()
+                
+                if any(indicator in message_lower for indicator in ["memory_query", "conversation history", "previous conversation"]):
+                    next_action = NextAction.MEMORY_QUERY
+                    logger.info(f"🔍 [AI_CLASSIFIER] Memory query detected from message: '{message}'")
+                elif any(indicator in summary_lower for indicator in ["memory", "conversation history", "previous conversation"]):
+                    next_action = NextAction.MEMORY_QUERY
+                    logger.info(f"🔍 [AI_CLASSIFIER] Memory query detected from summary: '{summary}'")
+                elif "privacy" in message_lower or "privacy" in summary_lower:
+                    next_action = NextAction.PRIVACY_COMMAND
+                elif "consent" in message_lower or "consent" in summary_lower:
+                    next_action = NextAction.CONSENT_COMMAND
+                elif "spam" in message_lower or "spam" in summary_lower:
+                    next_action = NextAction.SPAM
+                elif "error" in message_lower or "error" in summary_lower:
+                    next_action = NextAction.ERROR
+                elif "unsupported" in message_lower or "unsupported" in summary_lower:
+                    next_action = NextAction.UNSUPPORTED
+                
                 if is_interruption and phone_number:
                     previous_context = self._get_previous_context(phone_number)
                 
@@ -230,6 +309,7 @@ Respond with ONLY the JSON object, no additional text.'''
                 )
                 
                 logger.info(f"✅ [AI_CLASSIFIER] Classification result created successfully")
+                logger.info(f"🎯 [AI_CLASSIFIER] Final next_action: {next_action}")
                 return result
                 
             except Exception as e:
@@ -239,7 +319,9 @@ Respond with ONLY the JSON object, no additional text.'''
                 logger.error(f"❌ [AI_CLASSIFIER] Error args: {e.args}")
                 import traceback
                 logger.error(f"❌ [AI_CLASSIFIER] Traceback: {traceback.format_exc()}")
-                raise
+                # Use AI fallback classification instead of static keyword matching
+                logger.warning(f"⚠️ [AI_CLASSIFIER] AI classification failed, using AI fallback")
+                return await self._ai_fallback_classification(message, is_interruption)
         except Exception as e:
             # Create a safe error context without problematic keys
             safe_context = {
@@ -254,14 +336,9 @@ Respond with ONLY the JSON object, no additional text.'''
             logger.error(f"❌ [AI_CLASSIFIER] Error type: {type(e).__name__}")
             logger.error(f"❌ [AI_CLASSIFIER] Error message: {str(e)}")
             
-            return ClassificationResult(
-                success=False,
-                message="Classification failed",
-                reasoning=f"Error during classification: {str(e)}",
-                confidence=0.1,
-                next_action=NextAction.ERROR,
-                summary="Classification service error"
-            )
+            # Use AI fallback classification instead of static keyword matching
+            logger.warning(f"⚠️ [AI_CLASSIFIER] Primary classification failed, using AI fallback")
+            return await self._ai_fallback_classification(message, is_interruption)
     
     def _check_for_interruption(self, phone_number: str, message: str) -> bool:
         """Check if this message is interrupting an ongoing conversation."""
@@ -305,61 +382,6 @@ Respond with ONLY the JSON object, no additional text.'''
         if phone_number in self.active_conversations:
             del self.active_conversations[phone_number]
     
-    def _fallback_classification(self, message: str, is_interruption: bool = False) -> ClassificationResult:
-        """Fallback classification using simple keyword matching."""
-        message_lower = message.lower().strip()
-        
-        # Privacy/consent commands
-        privacy_keywords = ["help", "privacy", "status", "withdraw", "delete", "remove", "opt out"]
-        consent_keywords = ["analytics", "health", "marketing", "tracking", "consent"]
-        
-        if any(keyword in message_lower for keyword in privacy_keywords):
-            return ClassificationResult(
-                success=True,
-                message="Privacy command detected",
-                reasoning="Message contains privacy-related keywords",
-                confidence=0.8,
-                next_action=NextAction.PRIVACY_COMMAND,
-                summary="Privacy management command",
-                is_interruption=is_interruption
-            )
-        
-        if any(keyword in message_lower for keyword in consent_keywords):
-            return ClassificationResult(
-                success=True,
-                message="Consent command detected",
-                reasoning="Message contains consent-related keywords",
-                confidence=0.8,
-                next_action=NextAction.CONSENT_COMMAND,
-                summary="Consent management command",
-                is_interruption=is_interruption
-            )
-        
-        # Spam detection
-        spam_indicators = ["buy now", "click here", "limited time", "act now", "free money", "winner"]
-        if any(indicator in message_lower for indicator in spam_indicators):
-            return ClassificationResult(
-                success=True,
-                message="Spam detected",
-                reasoning="Message contains spam indicators",
-                confidence=0.7,
-                next_action=NextAction.SPAM,
-                summary="Spam message",
-                is_interruption=is_interruption
-            )
-        
-        # Default to AI processing (or interruption if detected)
-        next_action = NextAction.INTERRUPTION if is_interruption else NextAction.PROCESS_AI
-        return ClassificationResult(
-            success=True,
-            message="AI processing required",
-            reasoning="Message appears to be a legitimate query",
-            confidence=0.6,
-            next_action=next_action,
-            summary="Standard AI query" if not is_interruption else "Conversation interruption",
-            is_interruption=is_interruption
-        )
-    
     async def get_classification_stats(self) -> Dict[str, Any]:
         """Get classification statistics."""
         # This would typically query a database for stats
@@ -378,6 +400,147 @@ Respond with ONLY the JSON object, no additional text.'''
             },
             "active_conversations": len(self.active_conversations)
         }
+
+    async def _ai_fallback_classification(self, message: str, is_interruption: bool = False) -> ClassificationResult:
+        """AI-powered fallback classification when main classification fails."""
+        try:
+            # LATE IMPORT to avoid circular import
+            from ..services.ai_router import ai_router
+            
+            # Create a simplified prompt for fallback classification
+            fallback_prompt = f'''You are an AI message classifier for Zara, a friendly SMS-based AI assistant for users across Africa. Classify this SMS message and respond with ONLY a JSON object:
+
+{{
+  "message": "The classification decision",
+  "summary": "Brief summary",
+  "confidence": float (0.1-1.0)
+}}
+
+CLASSIFICATION TYPES:
+- PROCESS_AI: Standard questions, information requests
+- MEMORY_QUERY: Questions about previous conversations, history requests
+- INTRODUCTION: Requests for introduction, "who are you", onboarding questions
+- PRIVACY_COMMAND: Privacy, data deletion, opt-out requests
+- CONSENT_COMMAND: Consent, tracking, analytics requests
+- SPAM: Unwanted advertisements, scams
+- ERROR: Too short, unclear, or error messages
+- UNSUPPORTED: Doesn't fit any category
+
+EXAMPLES:
+- "What was the last question I asked?" → MEMORY_QUERY
+- "Who is Zara?" → INTRODUCTION
+- "What's the weather?" → PROCESS_AI
+- "Delete my data" → PRIVACY_COMMAND
+- "Buy now!" → SPAM
+
+Message: "{message}"
+
+JSON response:'''
+
+            # Use the fastest/cheapest AI model for fallback classification
+            classification_response = await ai_router.process_with_fallback(
+                query=fallback_prompt,
+                user_id="classifier_fallback",
+                phone_number=None,
+                context={
+                    "classification": True,
+                    "fallback": True,
+                    "message_length": len(message),
+                    "is_interruption": is_interruption
+                }
+            )
+            
+            if classification_response.error:
+                # If AI fallback also fails, return a basic error classification
+                return ClassificationResult(
+                    success=False,
+                    message="Classification failed",
+                    reasoning="Both primary and fallback AI classification failed",
+                    confidence=0.1,
+                    next_action=NextAction.ERROR,
+                    summary="Classification service error",
+                    is_interruption=is_interruption
+                )
+            
+            # Parse the JSON response
+            try:
+                cleaned_content = classification_response.content.strip()
+                
+                # Extract JSON if wrapped in code blocks
+                if '```json' in cleaned_content:
+                    json_start = cleaned_content.find('```json') + 7
+                    json_end = cleaned_content.find('```', json_start)
+                    if json_start != -1 and json_end > json_start:
+                        cleaned_content = cleaned_content[json_start:json_end]
+                
+                # Clean the JSON string
+                cleaned_content = re.sub(r'\s*:\s*', ':', cleaned_content)
+                cleaned_content = re.sub(r'\s*,\s*', ',', cleaned_content)
+                cleaned_content = re.sub(r'{\s*', '{', cleaned_content)
+                cleaned_content = re.sub(r'\s*}', '}', cleaned_content)
+                
+                data = json.loads(cleaned_content)
+                
+                # Extract fields
+                message_text = data.get("message", "")
+                summary = data.get("summary", "")
+                confidence = float(data.get("confidence", 0.0))
+                
+                # Determine next_action based on the message content
+                next_action = NextAction.PROCESS_AI  # Default
+                message_lower = message_text.lower()
+                summary_lower = summary.lower()
+                
+                if any(indicator in message_lower for indicator in ["memory_query", "conversation history", "previous conversation"]):
+                    next_action = NextAction.MEMORY_QUERY
+                elif any(indicator in summary_lower for indicator in ["memory", "conversation history", "previous conversation"]):
+                    next_action = NextAction.MEMORY_QUERY
+                elif "privacy" in message_lower or "privacy" in summary_lower:
+                    next_action = NextAction.PRIVACY_COMMAND
+                elif "consent" in message_lower or "consent" in summary_lower:
+                    next_action = NextAction.CONSENT_COMMAND
+                elif "spam" in message_lower or "spam" in summary_lower:
+                    next_action = NextAction.SPAM
+                elif "error" in message_lower or "error" in summary_lower:
+                    next_action = NextAction.ERROR
+                elif "unsupported" in message_lower or "unsupported" in summary_lower:
+                    next_action = NextAction.UNSUPPORTED
+                
+                return ClassificationResult(
+                    success=True,
+                    message=message_text,
+                    reasoning="AI fallback classification",
+                    confidence=confidence,
+                    next_action=next_action,
+                    summary=summary,
+                    is_interruption=is_interruption
+                )
+                
+            except Exception as e:
+                logger.error(f"❌ [AI_CLASSIFIER] Failed to parse fallback classification response: {e}")
+                # Return basic error classification
+                return ClassificationResult(
+                    success=False,
+                    message="Fallback classification failed",
+                    reasoning=f"Error parsing fallback response: {str(e)}",
+                    confidence=0.1,
+                    next_action=NextAction.ERROR,
+                    summary="Fallback classification error",
+                    is_interruption=is_interruption
+                )
+                
+        except Exception as e:
+            logger.error(f"❌ [AI_CLASSIFIER] Fallback AI classification failed: {e}")
+            # Return basic error classification
+            return ClassificationResult(
+                success=False,
+                message="Fallback classification failed",
+                reasoning=f"Fallback AI error: {str(e)}",
+                confidence=0.1,
+                next_action=NextAction.ERROR,
+                summary="Fallback classification error",
+                is_interruption=is_interruption
+            )
 
 
 # Global message classifier instance

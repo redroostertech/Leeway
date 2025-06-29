@@ -7,8 +7,9 @@ import json
 import asyncio
 import aio_pika
 from typing import Dict, Any, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
+import logging
 
 from ..core.config import settings
 from ..core.logging import logger, log_error
@@ -17,27 +18,15 @@ from ..services.sms_gateway import sms_gateway
 from ..services.language_service import language_service
 from ..services.memory_manager import memory_manager
 from ..services.analytics_service import analytics_service, AnalyticsContext
-from ..services.cost_tracker import cost_tracker
+from ..services.cost_tracker import cost_tracker, CostType
 from ..services.consent_service import sms_consent_service
 from ..services.message_classifier import message_classifier, NextAction
-from ..models.base import SMSMessage, AIQuery, AIMetaData
+from ..models.base import SMSMessage, AIQuery, AIMetaData, AIProcessingRequest
+from ..services.auth_service import auth_service
+from ..services.credit_calculator import credit_calculator
+from ..services.memory_manager import MemoryContext
 
-
-@dataclass
-class AIProcessingRequest:
-    """AI processing request data."""
-    user_id: str
-    phone_number: str
-    original_message: str
-    normalized_message: str
-    detected_language: str
-    provider: str
-    provider_data: Dict[str, Any]
-    classification_result: Dict[str, Any]
-    timestamp: datetime
-    is_interruption: bool = False
-    previous_context: Optional[Dict[str, Any]] = None
-
+logger = logging.getLogger(__name__)
 
 class QueueProcessor:
     """RabbitMQ queue processor for background AI processing."""
@@ -206,26 +195,28 @@ class QueueProcessor:
                     "message": request.original_message
                 }
                 
-                # Estimate AI cost
-                estimated_cost = await cost_tracker.estimate_ai_cost(
-                    "gemini-flash",  # Use cheapest model for estimation
-                    len(request.normalized_message) // 4,  # Rough token estimate
-                    100  # Estimated response tokens
+                # Estimate credits needed for the query
+                credit_calc = await credit_calculator.calculate_credits_needed(
+                    text=request.normalized_message,
+                    provider=request.provider,
+                    language=request.detected_language
                 )
+                credits_needed = credit_calc["credits_needed"]
                 
-                # Check if user can afford this query
-                if not await cost_tracker.can_user_afford_query(request.user_id, estimated_cost):
-                    # Send cost limit message (FREE - system feedback)
-                    cost_limit_msg = "Daily cost limit reached. Please try again tomorrow."
-                    if request.detected_language == "sw":
-                        cost_limit_msg = "Kikomo cha gharama ya leo kimefikia. Jaribu tena kesho."
+                # Check if user can afford the query
+                if not await cost_tracker.can_user_afford_credits(request.user_id, credits_needed):
+                    # Calculate next reload time (next day at midnight UTC)
+                    now = datetime.now(timezone.utc)
+                    tomorrow = now + timedelta(days=1)
+                    next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                    reload_time_str = next_reload.strftime("%I:%M %p UTC")
                     
-                    await self._send_free_sms_response(request.phone_number, cost_limit_msg, request.provider)
-                    
+                    cost_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                    await self._send_free_sms_response(request.phone_number, cost_limit_msg, request.provider, request.provider_data.get("is_test_mode", False))
                     # Update test task with error if in test mode
                     if task_id and request.provider_data.get("is_test_mode", False):
-                        await test_task_service.update_task_error(task_id, "Daily cost limit reached")
-                    
+                        from ..services.admin_service import test_task_service
+                        await test_task_service.update_task_error(task_id, "Daily usage reached")
                     self._clear_active_request(request.phone_number)
                     return
                 
@@ -235,18 +226,18 @@ class QueueProcessor:
                 ai_response = await ai_router.process_with_fallback(
                     query=request.normalized_message,
                     user_id=request.user_id,
-                    detected_language=request.detected_language,
+                    phone_number=request.phone_number,
                     context=ai_context
                 )
                 
-                if not ai_response.success:
+                if ai_response.error:
                     # Fallback response (FREE - system feedback)
                     fallback_msg = "Sorry, I'm experiencing technical difficulties. Please try again later."
                     if request.detected_language == "sw":
                         fallback_msg = "Samahani, nina shida za kiufundi. Tafadhali jaribu tena baadaye."
                     
                     ai_response.content = fallback_msg
-                    ai_response.success = True
+                    ai_response.error = None  # Clear the error
                 
                 # Format response for SMS
                 formatted_response = self._format_for_sms(
@@ -254,14 +245,36 @@ class QueueProcessor:
                     request.detected_language
                 )
                 
-                # Send SMS response (FREE - system feedback)
-                await self._send_free_sms_response(request.phone_number, formatted_response, request.provider)
+                logger.info(f"📱 [QUEUE] AI Response: '{ai_response.content}'")
+                logger.info(f"📱 [QUEUE] Formatted for SMS: '{formatted_response}'")
+                logger.info(f"📱 [QUEUE] Sending SMS to {request.phone_number} via {request.provider}")
                 
+                # Send SMS response (FREE - system feedback)
+                await self._send_free_sms_response(
+                    request.phone_number, 
+                    formatted_response, 
+                    request.provider,
+                    request.provider_data.get("is_test_mode", False)
+                )
+                
+                # Track credits (decrement user credits for this query)
+                await cost_tracker.track_credits(
+                    request.user_id,
+                    credits_needed,
+                    CostType.AI_QUERY,
+                    {
+                        "provider": ai_response.provider,
+                        "phone_number": request.phone_number,
+                        "original_message": request.original_message,
+                        "response_length": len(formatted_response),
+                        "is_interruption": request.is_interruption
+                    }
+                )
                 # Track costs and analytics (only for AI processing, not SMS)
                 await cost_tracker.track_cost(
                     request.user_id,
-                    "ai_query",
-                    ai_response.cost or estimated_cost,
+                    CostType.AI_QUERY,
+                    ai_response.cost or 0.0,
                     {
                         "provider": ai_response.provider,
                         "phone_number": request.phone_number,
@@ -275,11 +288,21 @@ class QueueProcessor:
                 await self._track_analytics(request, ai_response, formatted_response)
                 
                 # Store interaction in memory
+                memory_context = MemoryContext(
+                    user_id=request.user_id,
+                    phone_number=request.phone_number,
+                    session_id=f"session_{request.user_id}_{datetime.now().strftime('%Y%m%d')}",
+                    current_query=request.original_message,
+                    detected_language=request.detected_language
+                )
+                
                 await memory_manager.store_interaction(
-                    request.user_id,
-                    request.original_message,
+                    memory_context,
                     formatted_response,
-                    request.detected_language
+                    ai_response.provider,
+                    ai_response.cost or 0.0,
+                    ai_response.success,
+                    ai_response.latency_ms or 0.0
                 )
                 
                 # Store AI query with structured response and metadata
@@ -294,7 +317,7 @@ class QueueProcessor:
                         task_id,
                         formatted_response,
                         ai_response.provider,
-                        ai_response.cost or estimated_cost,
+                        ai_response.cost or 0.0,
                         processing_duration
                     )
                 
@@ -321,7 +344,7 @@ class QueueProcessor:
                 try:
                     phone = body.get("phone_number") if body else None
                     if phone:
-                        await self._send_free_sms_response(phone, error_msg, body.get("provider", "unknown"))
+                        await self._send_free_sms_response(phone, error_msg, body.get("provider", "unknown"), body.get("provider_data", {}).get("is_test_mode", False))
                 except:
                     pass  # Don't fail if error SMS fails
     
@@ -335,7 +358,7 @@ class QueueProcessor:
             if request.detected_language == "sw":
                 interruption_msg = "Ninafanya kazi na ujumbe wako mpya..."
             
-            await self._send_free_sms_response(request.phone_number, interruption_msg, request.provider)
+            await self._send_free_sms_response(request.phone_number, interruption_msg, request.provider, request.provider_data.get("is_test_mode", False))
             
             # Clear previous request
             self._clear_active_request(request.phone_number)
@@ -372,45 +395,108 @@ class QueueProcessor:
                 message_content = body["message"]
                 provider = body.get("provider", "africas_talking")
                 is_free = body.get("is_free", False)  # Flag for free system messages
+                is_test_mode = body.get("is_test_mode") or provider == "test"
                 
-                # Send SMS
+                logger.info(f"📤 [SMS_OUTGOING] Processing SMS: '{message_content}' to {phone_number} via {provider} (free: {is_free}, test: {is_test_mode})")
+                
+                # Always use test provider in test mode
+                if is_test_mode:
+                    test_provider = sms_gateway.get_test_provider()
+                    if test_provider:
+                        await test_provider.send_sms(phone_number, message_content, is_free=is_free, provider=provider)
+                        logger.info(f"[TEST MODE] Outgoing test message stored for admin dashboard: {phone_number}")
+                        return
+                
+                # Send SMS via normal provider logic
                 result = await sms_gateway.send_sms(phone_number, message_content)
-                
+
+                # Broadcast to WebSocket connections for real-time updates (live feed)
+                try:
+                    from ..services.websocket_manager import websocket_manager
+                    import asyncio
+                    message_dict = {
+                        "phone_number": phone_number,
+                        "message": message_content,
+                        "provider": provider,
+                        "is_free": is_free,
+                        "is_test_mode": is_test_mode,
+                        "timestamp": body.get("timestamp"),
+                        "status": "sent" if result.success else "failed",
+                        "message_id": getattr(result, "message_id", None),
+                        "metadata": {"live_feed": True}
+                    }
+                    asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                except Exception as e:
+                    logger.warning(f"[LIVE FEED] Failed to broadcast outgoing SMS via WebSocket: {e}")
+
                 if result.success:
-                    logger.info(f"SMS sent successfully to {phone_number} (free: {is_free})")
-                    
-                    # Only track cost if not a free system message
-                    if not is_free:
-                        # This would typically track SMS costs
-                        pass
+                    logger.info(f"✅ [SMS_OUTGOING] SMS sent successfully to {phone_number} (free: {is_free})")
                 else:
-                    logger.error(f"Failed to send SMS to {phone_number}: {result.error_message}")
+                    logger.error(f"❌ [SMS_OUTGOING] Failed to send SMS to {phone_number}: {result.error_message}")
                 
             except Exception as e:
                 log_error(e, {"operation": "process_sms_outgoing"})
     
-    async def _send_free_sms_response(self, phone_number: str, message: str, provider: str):
+    async def _send_free_sms_response(self, phone_number: str, message: str, provider: str, is_test_mode: bool):
         """Send SMS response for free (system feedback)."""
         try:
-            # Publish to SMS outgoing queue with free flag
-            await self.channel.default_exchange.publish(
-                aio_pika.Message(
-                    body=json.dumps({
+            logger.info(f"📤 [FREE_SMS] Queuing free SMS: '{message}' to {phone_number} via {provider}")
+            
+            if is_test_mode:
+                # In test mode, store message in test provider for admin dashboard
+                logger.info(f"[TEST MODE] Free system SMS would be sent to {phone_number}: {message[:50]}...")
+                
+                # Store in test provider's sent_messages list for admin dashboard
+                test_provider = sms_gateway.get_test_provider()
+                if test_provider:
+                    test_message = {
                         "phone_number": phone_number,
                         "message": message,
-                        "provider": provider,
-                        "is_free": True,  # Mark as free system message
-                        "timestamp": datetime.now(timezone.utc).isoformat()
-                    }).encode(),
-                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
-                ),
-                routing_key="sms.outgoing"
-            )
+                        "timestamp": datetime.now(timezone.utc),
+                        "provider": "test",
+                        "message_id": f"test_free_{datetime.now(timezone.utc).timestamp()}",
+                        "status": "sent",
+                        "metadata": {"is_free_system_message": True, "original_provider": provider}
+                    }
+                    test_provider.sent_messages.append(test_message)
+                    
+                    # Keep only last 100 messages to prevent memory bloat
+                    if len(test_provider.sent_messages) > 100:
+                        test_provider.sent_messages = test_provider.sent_messages[-100:]
+                    
+                    # Broadcast to WebSocket connections for real-time updates
+                    try:
+                        from ..services.websocket_manager import websocket_manager
+                        asyncio.create_task(websocket_manager.notify_new_message(test_message))
+                    except Exception as e:
+                        logger.warning(f"Failed to broadcast test message via WebSocket: {e}")
+                    
+                    logger.info(f"[TEST MODE] Test message stored for admin dashboard: {phone_number}")
+                    return  # Don't queue in test mode
+            else:
+                # Publish to SMS outgoing queue with free flag
+                await self.channel.default_exchange.publish(
+                    aio_pika.Message(
+                        body=json.dumps({
+                            "phone_number": phone_number,
+                            "message": message,
+                            "provider": provider,
+                            "is_free": True,  # Mark as free system message
+                            "is_test_mode": is_test_mode,  # Include test mode flag
+                            "timestamp": datetime.now(timezone.utc).isoformat()
+                        }).encode(),
+                        delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+                    ),
+                    routing_key="sms.outgoing"
+                )
+                
+                logger.info(f"✅ [FREE_SMS] Free SMS queued successfully for {phone_number}")
             
         except Exception as e:
             log_error(e, {"operation": "send_free_sms_response", "phone_number": phone_number})
             # Fallback: send directly
             try:
+                logger.warning(f"🔄 [FREE_SMS] Fallback: sending SMS directly to {phone_number}")
                 await sms_gateway.send_sms(phone_number, message)
             except:
                 pass

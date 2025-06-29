@@ -11,8 +11,8 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'app'))
 
 from app.services.gemini_provider import GeminiFlashProvider
-from app.services.claude_provider import ClaudeHaikuProvider
-from app.services.gpt_provider import GPT4OMiniProvider
+from app.services.claude_provider import ClaudeSonnetProvider
+from app.services.gpt_provider import GPT4oProvider
 from app.core.config import settings
 
 async def test_provider(provider_class, provider_name):
@@ -23,7 +23,7 @@ async def test_provider(provider_class, provider_name):
         provider = provider_class()
         
         # Test with a simple classification prompt
-        test_prompt = '''You are an AI message classifier for an SMS-based AI service. Your job is to analyze incoming SMS messages and determine the appropriate action to take.
+        test_prompt = '''You are an AI message classifier for Zara, a friendly SMS-based AI assistant for users across Africa. Your job is to analyze incoming SMS messages and determine the appropriate action to take.
 
 Analyze the following SMS message and respond with a JSON object in this exact format:
 
@@ -74,8 +74,8 @@ async def main():
     # Test each provider
     providers = [
         (GeminiFlashProvider, "Gemini Flash"),
-        (ClaudeHaikuProvider, "Claude Haiku"),
-        (GPT4OMiniProvider, "GPT-4o-mini")
+        (ClaudeSonnetProvider, "Claude Sonnet"),
+        (GPT4oProvider, "GPT-4o")
     ]
     
     for provider_class, provider_name in providers:

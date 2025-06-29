@@ -30,6 +30,7 @@ class SMSGatewaySettings(BaseSettings):
     # Twilio
     twilio_account_sid: Optional[str] = Field(None, env="TWILIO_ACCOUNT_SID")
     twilio_auth_token: Optional[str] = Field(None, env="TWILIO_AUTH_TOKEN")
+    twilio_phone_number: Optional[str] = Field(None, env="TWILIO_PHONE_NUMBER")
     
     # Provider configuration
     sms_provider_primary: str = Field("africas_talking", env="SMS_PROVIDER_PRIMARY")
@@ -75,8 +76,8 @@ class AIProviderSettings(BaseSettings):
     
     # Provider costs (USD)
     gemini_flash_cost: float = Field(0.00010, env="GEMINI_FLASH_COST")
-    claude_haiku_cost: float = Field(0.00060, env="CLAUDE_HAIKU_COST")
-    gpt4o_mini_cost: float = Field(0.00078, env="GPT4O_MINI_COST")
+    claude_sonnet_cost: float = Field(0.00300, env="CLAUDE_SONNET_COST")  # Higher cost for web search
+    gpt_4o_cost: float = Field(0.00500, env="GPT_4O_COST")  # Higher cost for web search
     
     @field_validator("gemini_api_key", "claude_api_key", "openai_api_key")
     @classmethod
@@ -211,8 +212,8 @@ class Settings:
         """Get AI provider costs mapping."""
         return {
             "gemini-flash": self.ai_provider.gemini_flash_cost,
-            "claude-haiku": self.ai_provider.claude_haiku_cost,
-            "gpt-4o-mini": self.ai_provider.gpt4o_mini_cost,
+            "claude-sonnet": self.ai_provider.claude_sonnet_cost,
+            "gpt-4o": self.ai_provider.gpt_4o_cost,
         }
     
     def get_available_ai_providers(self) -> List[str]:
@@ -221,9 +222,9 @@ class Settings:
         if self.ai_provider.gemini_api_key:
             providers.append("gemini-flash")
         if self.ai_provider.claude_api_key:
-            providers.append("claude-haiku")
+            providers.append("claude-sonnet")
         if self.ai_provider.openai_api_key:
-            providers.append("gpt-4o-mini")
+            providers.append("gpt-4o")
         return providers
     
     def get_sms_providers(self) -> Dict[str, str]:

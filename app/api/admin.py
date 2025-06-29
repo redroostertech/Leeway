@@ -22,6 +22,7 @@ from .dependencies import get_current_admin_user, require_admin, require_operato
 from app.models.analytics import UserCostLimit, CostEvent
 from motor.motor_asyncio import AsyncIOMotorClient
 from app.core.config import settings
+from app.services.daily_reset_service import daily_reset_service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -786,23 +787,6 @@ async def simulate_test_purchase(
         # Update user limits
         await cost_tracker.set_user_limit(user_id, daily_credits=new_daily_credits, monthly_credits=new_monthly_credits, is_active=True)
         
-        # Log the purchase event
-        await cost_tracker.track_credits(
-            user_id=user_id,
-            credits_used=purchase_amount,
-            cost_type=CostType.AI_QUERY,  # Using AI_QUERY as a placeholder for purchase events
-            metadata={
-                "provider": "test",
-                "phone_number": phone_number,
-                "previous_daily_credits": user_limit.daily_credits,
-                "previous_monthly_credits": user_limit.monthly_credits,
-                "new_daily_credits": new_daily_credits,
-                "new_monthly_credits": new_monthly_credits,
-                "event_type": "purchase",
-                "is_test_mode": True
-            }
-        )
-        
         logger.info(f"Test purchase simulated for {phone_number}: +{purchase_amount} credits by {current_user.username}")
         
         return {
@@ -1172,4 +1156,67 @@ async def get_provider_health():
             "success": False,
             "error": str(e),
             "timestamp": datetime.now().isoformat()
-        } 
+        }
+
+
+# Daily Reset Management Endpoints
+@router.post("/api/daily-reset/trigger")
+async def trigger_daily_reset(
+    current_user: AdminUser = Depends(require_admin)
+):
+    """Manually trigger daily reset (for testing)."""
+    try:
+        await daily_reset_service.trigger_daily_reset()
+        logger.info(f"Daily reset triggered manually by {current_user.username}")
+        
+        return {
+            "success": True,
+            "message": "Daily reset triggered successfully",
+            "triggered_by": current_user.username,
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        
+    except Exception as e:
+        logger.error(f"Error triggering daily reset: {e}")
+        raise HTTPException(status_code=500, detail="Failed to trigger daily reset")
+
+
+@router.post("/api/daily-reset/cleanup")
+async def trigger_cleanup(
+    current_user: AdminUser = Depends(require_admin)
+):
+    """Manually trigger cleanup (for testing)."""
+    try:
+        await daily_reset_service.trigger_cleanup()
+        logger.info(f"Cleanup triggered manually by {current_user.username}")
+        
+        return {
+            "success": True,
+            "message": "Cleanup triggered successfully",
+            "triggered_by": current_user.username,
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        
+    except Exception as e:
+        logger.error(f"Error triggering cleanup: {e}")
+        raise HTTPException(status_code=500, detail="Failed to trigger cleanup")
+
+
+@router.get("/api/daily-reset/status")
+async def get_daily_reset_status(
+    current_user: AdminUser = Depends(require_operator)
+):
+    """Get daily reset service status."""
+    try:
+        status = {
+            "running": daily_reset_service.running,
+            "connection_healthy": daily_reset_service.connection and not daily_reset_service.connection.is_closed,
+            "consumer_active": daily_reset_service.consumer_task and not daily_reset_service.consumer_task.done(),
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        
+        return status
+        
+    except Exception as e:
+        logger.error(f"Error getting daily reset status: {e}")
+        raise HTTPException(status_code=500, detail="Failed to get daily reset status") 

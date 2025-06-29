@@ -22,6 +22,7 @@ from .services.ai_router import ai_router
 from .services.auth_service import auth_service
 from .services.queue_processor import queue_processor
 from .services.admin_service import test_task_service
+from .services.daily_reset_service import daily_reset_service
 
 
 # Startup and shutdown events
@@ -66,6 +67,15 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Test task service initialization failed: {e}")
         
+        # Start daily reset service
+        try:
+            await daily_reset_service.initialize()
+            await daily_reset_service.start_consuming()
+            logger.info("Daily reset service started")
+        except Exception as e:
+            logger.warning(f"Daily reset service startup failed: {e}")
+            logger.warning("Server will start without daily reset (daily resets will not be automatic)")
+        
         # Services are initialized in their constructors
         # but we can verify they're working
         logger.info(f"SMS providers available: {sms_gateway.get_available_providers()}")
@@ -80,6 +90,9 @@ async def lifespan(app: FastAPI):
         
         # Stop queue processor
         await queue_processor.stop_processing()
+        
+        # Stop daily reset service
+        await daily_reset_service.stop_consuming()
         
         # Cleanup tasks
         try:

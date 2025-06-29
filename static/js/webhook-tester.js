@@ -27,9 +27,13 @@ let currentFilters = {
 
 // Initialize dashboard
 document.addEventListener('DOMContentLoaded', function() {
+    console.log('🚀 [FRONTEND] Dashboard DOM loaded, initializing...');
     initializeDashboard();
+    console.log('🔗 [FRONTEND] Connecting to WebSocket...');
     connectWebSocket();
+    console.log('📊 [FRONTEND] Loading service info...');
     loadServiceInfo();
+    console.log('✅ [FRONTEND] Dashboard initialization complete');
 });
 
 // Initialize dashboard components
@@ -88,98 +92,122 @@ async function loadServiceInfo() {
 // WebSocket connection management
 function connectWebSocket() {
     if (websocket && websocket.readyState === WebSocket.OPEN) {
+        console.log('🔗 [FRONTEND] WebSocket already connected');
         return;
     }
     
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/webhook_tester`;
     
+    console.log('🔗 [FRONTEND] Attempting to connect to WebSocket:', wsUrl);
+    
     try {
         websocket = new WebSocket(wsUrl);
         
         websocket.onopen = function(event) {
-            console.log('WebSocket connected');
+            console.log('✅ [FRONTEND] WebSocket connected successfully');
             reconnectAttempts = 0;
             updateConnectionStatus(true);
             
             // Send initial message to subscribe to webhook updates
-            websocket.send(JSON.stringify({
+            const subscribeMessage = {
                 type: 'subscribe',
                 channel: 'webhook_messages'
-            }));
+            };
+            console.log('📤 [FRONTEND] Sending subscription message:', subscribeMessage);
+            websocket.send(JSON.stringify(subscribeMessage));
             
             // Request initial paginated data
             requestMessages();
         };
         
         websocket.onmessage = function(event) {
-            if (!isLiveFeedActive) return;
+            console.log('📨 [FRONTEND] Raw WebSocket message received:', event.data);
+            
+            if (!isLiveFeedActive) {
+                console.log('⏸️ [FRONTEND] Live feed is paused, ignoring message');
+                return;
+            }
             
             try {
                 const data = JSON.parse(event.data);
+                console.log('📨 [FRONTEND] Parsed WebSocket message:', data);
                 handleWebSocketMessage(data);
             } catch (error) {
-                console.error('Error parsing WebSocket message:', error);
+                console.error('❌ [FRONTEND] Error parsing WebSocket message:', error);
+                console.error('❌ [FRONTEND] Raw message was:', event.data);
             }
         };
         
         websocket.onclose = function(event) {
-            console.log('WebSocket disconnected');
+            console.log('🔌 [FRONTEND] WebSocket disconnected:', event.code, event.reason);
             updateConnectionStatus(false);
             
             // Attempt to reconnect if not manually closed
             if (reconnectAttempts < maxReconnectAttempts && isLiveFeedActive) {
                 reconnectAttempts++;
-                console.log(`Attempting to reconnect (${reconnectAttempts}/${maxReconnectAttempts})...`);
+                console.log(`🔄 [FRONTEND] Attempting to reconnect (${reconnectAttempts}/${maxReconnectAttempts})...`);
                 setTimeout(() => connectWebSocket(), 3000 * reconnectAttempts);
             }
         };
         
         websocket.onerror = function(error) {
-            console.error('WebSocket error:', error);
+            console.error('❌ [FRONTEND] WebSocket error:', error);
             updateConnectionStatus(false);
         };
         
     } catch (error) {
-        console.error('Error creating WebSocket connection:', error);
+        console.error('❌ [FRONTEND] Error creating WebSocket connection:', error);
         updateConnectionStatus(false);
     }
 }
 
 function handleWebSocketMessage(data) {
+    console.log('🔔 [FRONTEND] Received WebSocket message:', data);
+    
     switch (data.type) {
         case 'new_message':
+            console.log('📱 [FRONTEND] Processing new message:', data.message);
             // Update today's message count
             messagesToday++;
             document.getElementById('messagesToday').textContent = messagesToday;
             
             // Only add to feed if on first page and no active filters
             if (currentPage === 1 && !hasActiveFilters()) {
+                console.log('✅ [FRONTEND] Adding message to feed');
                 addNewMessageToFeed(data.message);
                 // Also increment total messages for pagination
                 totalMessages++;
                 updatePaginationInfo();
+            } else {
+                console.log('⏸️ [FRONTEND] Not adding to feed - page:', currentPage, 'filters:', hasActiveFilters());
             }
             break;
         case 'message_update':
+            console.log('📝 [FRONTEND] Processing message update:', data.message);
             updateMessageInFeed(data.message);
             break;
         case 'stats_update':
+            console.log('📊 [FRONTEND] Processing stats update:', data.stats);
             updateStats(data.stats);
             break;
         case 'paginated_messages':
+            console.log('📄 [FRONTEND] Processing paginated messages');
             loadPaginatedMessages(data);
             break;
         case 'bulk_messages':
+            console.log('📦 [FRONTEND] Processing bulk messages');
             // Legacy support
             loadMessagesFromData(data.messages);
             break;
         default:
-            console.log('Unknown WebSocket message type:', data.type);
+            console.log('❓ [FRONTEND] Unknown WebSocket message type:', data.type);
     }
 }
 
 function addNewMessageToFeed(message) {
+    console.log('🎯 [FRONTEND] Adding message to feed:', message);
+    
     const messagesContainer = document.getElementById('feedContent');
     
     // Create new message element
@@ -197,8 +225,12 @@ function addNewMessageToFeed(message) {
         </div>
     `;
     
+    console.log('📝 [FRONTEND] Created message element:', messageElement.innerHTML);
+    
     // Add to top of feed
     messagesContainer.insertBefore(messageElement, messagesContainer.firstChild);
+    
+    console.log('✅ [FRONTEND] Message added to feed. Total messages:', messagesContainer.children.length);
     
     // Keep only last 10 messages
     const messages = messagesContainer.children;
@@ -208,6 +240,8 @@ function addNewMessageToFeed(message) {
     
     // Add highlight animation
     messageElement.style.animation = 'messageHighlight 3s ease-out';
+    
+    console.log('🎨 [FRONTEND] Message highlighted and feed updated');
 }
 
 function updateMessageInFeed(updatedMessage) {
@@ -785,11 +819,22 @@ function clearFilters() {
 
 function hasActiveFilters() {
     // Check if any filters are active (excluding default date filter)
-    return currentFilters.search !== '' || 
+    const hasFilters = currentFilters.search !== '' || 
            currentFilters.provider !== '' || 
            currentFilters.status !== '' || 
            currentFilters.phone_number !== '' ||
            (currentFilters.date_filter !== 'today' && currentFilters.date_filter !== '');
+    
+    console.log('🔍 [FRONTEND] Filter check:', {
+        search: currentFilters.search,
+        provider: currentFilters.provider,
+        status: currentFilters.status,
+        phone_number: currentFilters.phone_number,
+        date_filter: currentFilters.date_filter,
+        hasActiveFilters: hasFilters
+    });
+    
+    return hasFilters;
 }
 
 // Override the original loadTestMessages to use pagination

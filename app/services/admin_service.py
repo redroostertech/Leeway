@@ -19,6 +19,7 @@ from ..models.admin import (
     AdminUser, AdminSession, AdminRole, AdminStats, AdminActivityLog, TestAITask
 )
 from ..services.memory_manager import memory_manager
+from app.utils import fix_mongo_ids
 
 
 class AdminService:

@@ -2,7 +2,7 @@ import asyncio
 import time
 import uuid
 from typing import Any, Dict
-from app.services.base_provider import BaseAIProvider
+from app.services.base_provider import BaseAIProvider, generate_system_prompt
 from app.core.config import settings
 import google.generativeai as genai
 import logging
@@ -24,29 +24,57 @@ class GeminiFlashProvider(BaseAIProvider):
         start_time = time.time()
         request_id = str(uuid.uuid4())
         
-        system_prompt = """You are an AI assistant for SMS users in Africa. Provide concise, accurate answers in 160 characters or less. Focus on facts and practical information. If asked about prices, weather, or simple facts, give direct answers without explanation."""
-        if context:
-            user_location = context.get("location", "")
-            user_language = context.get("language", "en")
-            if user_location:
-                system_prompt += f" User is in {user_location}."
-            if user_language != "en":
-                system_prompt += f" Respond in {user_language} if possible."
-        full_prompt = f"{system_prompt}\n\nUser: {query}\nAssistant:"
+        # Check if this is a structured query (for cost agent)
+        is_structured = context and context.get("structured_output")
+        schema = context.get("json_schema") if context else None
+        
+        system_prompt = generate_system_prompt(query, context)
+        
+        if is_structured and schema:
+            # For structured output (like cost agent), use JSON schema
+            system_prompt = """You are a structured data analyzer. Respond with valid JSON that matches the provided schema exactly. Do not include any text outside the JSON object."""
+            full_prompt = f"{system_prompt}\n\nSchema: {schema}\n\nQuery: {query}\n\nRespond with JSON only:"
+        else:
+            # Regular SMS response
+            if context:
+                user_location = context.get("location", "")
+                user_language = context.get("language", "en")
+                if user_location:
+                    system_prompt += f" User is in {user_location}."
+                if user_language != "en":
+                    system_prompt += f" Respond in {user_language} if possible."
+            full_prompt = f"{system_prompt}\n\nUser: {query}\nAssistant:"
         
         try:
             loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: self.model.generate_content(
-                    full_prompt,
-                    generation_config=genai.types.GenerationConfig(
-                        temperature=0.1,
-                        max_output_tokens=150,
-                        top_p=0.8
+            
+            if is_structured and schema:
+                # Use structured generation for JSON output
+                response = await loop.run_in_executor(
+                    None,
+                    lambda: self.model.generate_content(
+                        full_prompt,
+                        generation_config=genai.types.GenerationConfig(
+                            temperature=0.1,
+                            max_output_tokens=500,  # More tokens for JSON
+                            top_p=0.8
+                        )
                     )
                 )
-            )
+            else:
+                # Regular generation for SMS responses
+                response = await loop.run_in_executor(
+                    None,
+                    lambda: self.model.generate_content(
+                        full_prompt,
+                        generation_config=genai.types.GenerationConfig(
+                            temperature=0.1,
+                            max_output_tokens=150,
+                            top_p=0.8
+                        )
+                    )
+                )
+            
             if not response.text:
                 raise ValueError("Empty response from Gemini")
             

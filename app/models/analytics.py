@@ -6,7 +6,7 @@ Implements data classification, retention policies, and privacy-preserving analy
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Union
 from enum import Enum
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, validator, field_serializer
 from ..models.base import PyObjectId
 from ..core.config import settings
 
@@ -44,7 +44,7 @@ class ConsentLevel(str, Enum):
 class UserConsent(BaseModelWithId):
     """User consent management for GDPR compliance."""
     
-    user_id: PyObjectId = Field(..., description="User ID")
+    user_id: str = Field(..., description="User ID")
     phone_number: str = Field(..., description="Phone number")
     
     # Consent levels
@@ -66,13 +66,19 @@ class UserConsent(BaseModelWithId):
     legal_basis: str = Field("legitimate_interest", description="Legal basis for processing")
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
-                "user_id": "507f1f77bcf86cd799439011",
+                "user_id": "user123",
                 "phone_number": "+254712345678",
-                "analytics_consent": True,
+                "essential_consent": True,
+                "analytics_consent": False,
+                "marketing_consent": False,
                 "health_consent": False,
-                "consent_version": "1.0"
+                "consent_version": "1.0",
+                "legal_basis": "legitimate_interest"
             }
         }
     }
@@ -94,7 +100,7 @@ class AnonymizedUserActivity(BaseModelWithId):
     query_intent: Optional[str] = Field(None, description="Query intent classification")
     language_used: Optional[str] = Field(None, description="Language detected")
     response_success: bool = Field(True, description="Whether response was successful")
-    response_time_ms: Optional[int] = Field(None, description="Response time in milliseconds")
+    response_time_ms: Optional[float] = Field(None, description="Response time in milliseconds")
     
     # Cost and performance metrics
     ai_provider_used: Optional[str] = Field(None, description="AI provider used")
@@ -113,6 +119,9 @@ class AnonymizedUserActivity(BaseModelWithId):
     importance_score: float = Field(0.5, description="Importance score 0-1")
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
                 "activity_type": "sms_query",
@@ -168,6 +177,9 @@ class UserBehaviorProfile(BaseModelWithId):
     confidence_score: float = Field(0.5, description="Profile confidence 0-1")
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
                 "total_interactions": 45,
@@ -223,6 +235,9 @@ class SystemAnalytics(BaseModelWithId):
     retention_policy: RetentionPolicy = Field(RetentionPolicy.LONG_TERM)
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
                 "period_type": "daily",
@@ -250,7 +265,7 @@ class PrivacyAuditLog(BaseModelWithId):
     # Data access details
     data_type: str = Field(..., description="Type of data accessed")
     data_classification: DataClassification = Field(..., description="Data classification")
-    user_id_affected: Optional[PyObjectId] = Field(None, description="Affected user ID")
+    user_id_affected: Optional[str] = Field(None, description="Affected user ID")
     
     # Action details
     action: str = Field(..., description="Action performed")
@@ -267,13 +282,20 @@ class PrivacyAuditLog(BaseModelWithId):
     session_id: Optional[str] = Field(None, description="Session identifier")
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
                 "event_type": "data_access",
                 "actor_type": "admin",
+                "actor_id": "admin123",
                 "data_type": "user_profile",
+                "data_classification": "sensitive",
+                "user_id_affected": "user123",
                 "action": "view",
-                "action_result": "success"
+                "action_result": "success",
+                "legal_basis": "legitimate_interest"
             }
         }
     }
@@ -299,6 +321,9 @@ class DataRetentionPolicy(BaseModel):
     consent_required: bool = Field(False, description="Explicit consent required")
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
                 "data_type": "sms_messages",
@@ -321,6 +346,7 @@ class CostEntry(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional context for cost entry")
 
     model_config = {
+        "validate_by_name": True,
         "arbitrary_types_allowed": True,
         "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
@@ -346,7 +372,9 @@ class UsageMetrics(BaseModel):
     breakdown: Optional[Dict[str, Any]] = Field(default_factory=dict, description="Detailed breakdown by type/provider")
 
     model_config = {
+        "validate_by_name": True,
         "arbitrary_types_allowed": True,
+        "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
             "example": {
                 "total_queries": 100,

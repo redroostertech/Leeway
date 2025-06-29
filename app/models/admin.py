@@ -27,6 +27,12 @@ class AdminUser(BaseModel):
     created_at: datetime = Field(default_factory=datetime.utcnow)
     last_login: Optional[datetime] = Field(None, description="Last login timestamp")
     session_expires: Optional[datetime] = Field(None, description="Session expiration")
+    model_config = {
+        "validate_by_name": True,
+        "json_schema_extra": {
+            # your schema here
+        }
+    }
 
 
 class AdminLoginRequest(BaseModel):
@@ -101,7 +107,7 @@ class TestAITask(BaseModel):
     class Config:
         allow_population_by_field_name = True
         json_encoders = {ObjectId: str}
-        schema_extra = {
+        json_schema_extra = {
             "example": {
                 "task_id": "task_123456",
                 "phone_number": "+14045555672",

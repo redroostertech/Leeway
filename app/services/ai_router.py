@@ -16,8 +16,8 @@ from ..core.logging import log_ai_query, log_error, logger
 from ..models.base import AIProvider, Language
 from app.services.base_provider import BaseAIProvider, AIResponse
 from app.services.gemini_provider import GeminiFlashProvider
-from app.services.claude_provider import ClaudeHaikuProvider
-from app.services.gpt_provider import GPT4OMiniProvider
+from app.services.claude_provider import ClaudeSonnetProvider
+from app.services.gpt_provider import GPT4oProvider
 from app.services.message_classifier import MessageClassifier
 
 
@@ -151,19 +151,19 @@ class AIRouter:
         
         try:
             if settings.ai_provider.claude_api_key:
-                self.providers["claude-haiku"] = ClaudeHaikuProvider()
-                self.provider_health["claude-haiku"] = ProviderHealth("claude-haiku")
-                logger.info("✅ Claude Haiku provider initialized")
+                self.providers["claude-sonnet"] = ClaudeSonnetProvider()
+                self.provider_health["claude-sonnet"] = ProviderHealth("claude-sonnet")
+                logger.info("✅ Claude Sonnet provider initialized")
         except Exception as e:
-            logger.warning(f"⚠️ Failed to initialize Claude Haiku: {e}")
+            logger.error(f"❌ Failed to initialize Claude Sonnet provider: {e}")
         
         try:
             if settings.ai_provider.openai_api_key:
-                self.providers["gpt-4o-mini"] = GPT4OMiniProvider()
-                self.provider_health["gpt-4o-mini"] = ProviderHealth("gpt-4o-mini")
-                logger.info("✅ GPT-4o-mini provider initialized")
+                self.providers["gpt-4o"] = GPT4oProvider()
+                self.provider_health["gpt-4o"] = ProviderHealth("gpt-4o")
+                logger.info("✅ GPT-4o provider initialized")
         except Exception as e:
-            logger.warning(f"⚠️ Failed to initialize GPT-4o-mini: {e}")
+            logger.error(f"❌ Failed to initialize GPT-4o provider: {e}")
         
         if not self.providers:
             raise RuntimeError("No AI providers could be initialized")
@@ -201,11 +201,11 @@ class AIRouter:
                         return provider
             elif query_type == "multilingual":
                 for provider in healthy_providers:
-                    if provider == "claude-haiku":
+                    if provider == "claude-sonnet":
                         return provider
             elif query_type == "complex_analysis":
                 for provider in healthy_providers:
-                    if provider == "gpt-4o-mini":
+                    if provider == "gpt-4o":
                         return provider
             
             # Fallback to best healthy provider
@@ -246,6 +246,7 @@ class AIRouter:
             self.cost_tracker.record_query_cost(user_id, response.cost)
             log_ai_query(query, provider_name, response.cost, response.latency_ms)
             logger.info(f"✅ [ROUTER] {provider_name} succeeded")
+            return response
         except Exception as e:
             self.provider_health[provider_name].record_failure(str(e))
             logger.error(f"❌ [ROUTER] {provider_name} exception: {e}")
@@ -257,8 +258,6 @@ class AIRouter:
                 tokens_used=0,
                 error=f"Provider error: {str(e)}"
             )
-        
-        return response
     
     async def process_with_fallback(self, query: str, user_id: str, phone_number: str = None, context: Dict[str, Any] = None) -> AIResponse:
         """Process query with intelligent fallback to other providers."""

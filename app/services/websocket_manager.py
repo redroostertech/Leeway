@@ -101,6 +101,8 @@ class WebSocketManager:
         connections = self.active_connections[session_type].copy()
         message_json = json.dumps(message, default=str)
         
+        logger.info(f"📡 [WEBSOCKET] Broadcasting to {session_type}: {len(connections)} connections")
+        
         # Send to all connections, removing failed ones
         failed_connections = set()
         
@@ -122,6 +124,8 @@ class WebSocketManager:
         # Clean up failed connections
         for connection in failed_connections:
             self.disconnect(connection)
+        
+        logger.info(f"📡 [WEBSOCKET] Broadcast completed to {session_type}: {len(connections) - len(failed_connections)} successful, {len(failed_connections)} failed")
     
     async def broadcast_to_all(self, message: dict):
         """Broadcast a message to all active connections."""
@@ -298,11 +302,18 @@ class WebSocketManager:
     
     async def notify_new_message(self, message_data: dict):
         """Notify all webhook tester connections of a new message."""
-        await self.broadcast_to_session("webhook_tester", {
-            "type": "new_message",
-            "message": message_data,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        })
+        logger.info(f"🔔 [WEBSOCKET] Broadcasting new message to webhook_tester: {message_data.get('phone_number', 'unknown')}")
+        
+        try:
+            await self.broadcast_to_session("webhook_tester", {
+                "type": "new_message",
+                "message": message_data,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            })
+            logger.info(f"✅ [WEBSOCKET] Successfully broadcasted new message to {len(self.active_connections.get('webhook_tester', set()))} webhook_tester connections")
+        except Exception as e:
+            logger.error(f"❌ [WEBSOCKET] Failed to broadcast new message: {e}")
+            raise
     
     async def notify_message_update(self, message_data: dict):
         """Notify all webhook tester connections of a message update."""

@@ -6,30 +6,38 @@ Provides common data structures and validation.
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Union
 from enum import Enum
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, validator, GetCoreSchemaHandler, GetJsonSchemaHandler, field_serializer, field_validator
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import core_schema
 from bson import ObjectId
+from dataclasses import dataclass
+import re
 
 
 class PyObjectId(ObjectId):
     """Custom ObjectId type for Pydantic."""
     
     @classmethod
-    def __get_validators__(cls):
-        yield cls.validate
+    def __get_pydantic_core_schema__(cls, source_type, handler: GetCoreSchemaHandler):
+        return core_schema.no_info_after_validator_function(
+            cls.validate,
+            core_schema.str_schema()
+        )
 
     @classmethod
-    def validate(cls, v, handler=None):
-        if isinstance(v, ObjectId):
-            return v
-        if isinstance(v, str):
-            if not ObjectId.is_valid(v):
-                raise ValueError("Invalid ObjectId")
-            return ObjectId(v)
-        raise ValueError("Invalid ObjectId format")
-
-    @classmethod
-    def __get_pydantic_json_schema__(cls, _source_type, _handler):
+    def __get_pydantic_json_schema__(cls, core_schema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
         return {"type": "string", "format": "objectid"}
+
+    @classmethod
+    def validate(cls, v):
+        if isinstance(v, ObjectId):
+            return str(v)
+        if not ObjectId.is_valid(v):
+            raise ValueError('Invalid ObjectId')
+        return str(ObjectId(v))
+    
+    def __str__(self) -> str:
+        return super().__str__()
 
 
 class SMSProvider(str, Enum):
@@ -83,22 +91,28 @@ class PaymentStatus(str, Enum):
 class BaseModelWithId(BaseModel):
     """Base model with MongoDB ObjectId."""
     
-    id: Optional[PyObjectId] = Field(default_factory=PyObjectId, alias="_id")
+    id: str = Field(default_factory=lambda: str(PyObjectId()), alias="_id")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: Optional[datetime] = None
     
+    @field_validator('id', mode='before')
+    def ensure_id_is_str(cls, v):
+        if isinstance(v, ObjectId):
+            return str(v)
+        return v
+
     model_config = {
+        "validate_by_name": True,
         "arbitrary_types_allowed": True,
         "json_encoders": {ObjectId: str},
-        "populate_by_name": True
+        "json_schema_extra": {
+            # your schema here
+        }
     }
 
-    def dict(self, **kwargs):
-        """Override dict to handle ObjectId serialization."""
-        d = super().dict(**kwargs)
-        if "_id" in d:
-            d["_id"] = str(d["_id"])
-        return d
+    @field_serializer('id')
+    def serialize_id(self, id: str) -> str:
+        return str(id)
 
 
 class User(BaseModelWithId):
@@ -169,7 +183,7 @@ class SMSMessage(BaseModelWithId):
     cost: Optional[float] = Field(None, description="Cost of sending message")
     
     # Related data
-    user_id: Optional[PyObjectId] = Field(None, description="Associated user ID")
+    user_id: Optional[str] = Field(None, description="Associated user ID")
     session_id: Optional[str] = Field(None, description="SMS session ID")
     
     # Enhanced metadata for granular delivery status
@@ -240,7 +254,7 @@ class AIQuery(BaseModelWithId):
     """AI query and response model."""
     
     # Query details
-    user_id: PyObjectId = Field(..., description="User who made the query")
+    user_id: str = Field(..., description="User who made the query")
     phone_number: str = Field(..., description="User's phone number")
     original_query: str = Field(..., description="Original user query")
     processed_query: str = Field(..., description="Processed/cleaned query")
@@ -293,7 +307,7 @@ class AIQuery(BaseModelWithId):
 class MemoryEntry(BaseModelWithId):
     """Memory system entry."""
     
-    user_id: PyObjectId = Field(..., description="Associated user")
+    user_id: str = Field(..., description="Associated user")
     memory_type: MemoryType = Field(..., description="Type of memory")
     content: Dict[str, Any] = Field(..., description="Memory content")
     
@@ -307,17 +321,21 @@ class MemoryEntry(BaseModelWithId):
     related_queries: List[PyObjectId] = Field(default_factory=list, description="Related query IDs")
     tags: List[str] = Field(default_factory=list, description="Memory tags")
     
+    @field_serializer('related_queries')
+    def serialize_related_queries(self, related_queries: List[PyObjectId]) -> List[str]:
+        return [str(q) for q in related_queries]
+    
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {ObjectId: str},
         "json_schema_extra": {
             "example": {
+                "user_id": "user123",
                 "memory_type": "episodic",
-                "content": {
-                    "topic": "maize_farming",
-                    "location": "kakamega",
-                    "context": "user_asked_about_diseases"
-                },
-                "importance_score": 0.8,
-                "tags": ["farming", "maize", "disease"]
+                "content": {"conversation": "User asked about maize prices"},
+                "importance_score": 0.7,
+                "tags": ["agriculture", "pricing"]
             }
         }
     }
@@ -326,7 +344,7 @@ class MemoryEntry(BaseModelWithId):
 class Payment(BaseModelWithId):
     """Payment transaction model."""
     
-    user_id: PyObjectId = Field(..., description="User making payment")
+    user_id: str = Field(..., description="User making payment")
     phone_number: str = Field(..., description="Payment phone number")
     
     # Transaction details
@@ -357,13 +375,18 @@ class Payment(BaseModelWithId):
         return round(v, 2)
     
     model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {ObjectId: str},
         "json_schema_extra": {
             "example": {
-                "amount": 100.0,
+                "user_id": "user123",
+                "phone_number": "+254712345678",
+                "amount": 100.00,
                 "currency": "KES",
                 "transaction_type": "credit_purchase",
-                "credits_purchased": 50.0,
-                "status": "completed"
+                "provider": "mpesa",
+                "credits_purchased": 50.0
             }
         }
     }
@@ -442,3 +465,37 @@ class SMSWebhookPayload(BaseModel):
         # Remove spaces and special characters except +
         clean_number = ''.join(filter(str.isdigit, v.replace('+', '')))
         return f"+{clean_number}"
+
+
+@dataclass
+class AIProcessingRequest:
+    """AI processing request data."""
+    user_id: str
+    phone_number: str
+    original_message: str
+    normalized_message: str
+    detected_language: str
+    provider: str
+    provider_data: Dict[str, Any]
+    classification_result: Dict[str, Any]
+    timestamp: datetime
+    is_interruption: bool = False
+    previous_context: Optional[Dict[str, Any]] = None
+    task_id: Optional[str] = None  # Added for test mode tracking
+
+
+class MongoModel(BaseModel):
+    id: PyObjectId = Field(default_factory=PyObjectId, alias="_id")
+
+    model_config = {
+        "validate_by_name": True,
+        "arbitrary_types_allowed": True,
+        "json_encoders": {ObjectId: str},
+        "json_schema_extra": {
+            # your schema here
+        }
+    }
+    
+    @field_serializer('id')
+    def serialize_id(self, id: PyObjectId) -> str:
+        return str(id)

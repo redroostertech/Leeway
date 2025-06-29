@@ -17,6 +17,7 @@ Begin each request with "LETS GOOOOOO!"
 # RULES WHEN DEBUGGING
 
 - Prefer `./start.sh --dev` over `python3 main.app`. This is to ensure that no regressions have been introduce to start up process. This also gives us the ability to debug messages directly.
+- Whenever we run the `./start.sh --dev` command please ensure to sleep for 30 seconds
 - At the start of each session, be sure to clear the logs.
 - Ask user for permission to test directly; end user may want to test themselves and provide direction.
 

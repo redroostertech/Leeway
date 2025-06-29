@@ -123,6 +123,7 @@ AFRICAS_TALKING_API_KEY=your_at_api_key
 AFRICAS_TALKING_USERNAME=your_at_username
 TWILIO_ACCOUNT_SID=your_twilio_sid
 TWILIO_AUTH_TOKEN=your_twilio_token
+TWILIO_PHONE_NUMBER=your_twilio_phone_number
 SMS_PROVIDER_PRIMARY=africas_talking
 SMS_PROVIDER_FALLBACK=twilio
 

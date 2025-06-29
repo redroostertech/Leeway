@@ -45,6 +45,7 @@ class AdminUser(BaseModelWithId):
     token_version: int = Field(1, description="Token version for invalidation")
     
     model_config = {
+        "validate_by_name": True,
         "arbitrary_types_allowed": True,
         "json_encoders": {PyObjectId: str},
         "json_schema_extra": {
@@ -290,8 +291,17 @@ class AuthService:
     async def get_user_by_id(self, user_id: str) -> Optional[AdminUser]:
         """Get user by ID."""
         try:
-            # Get user from database
-            user_doc = await self.admin_users_collection.find_one({"_id": PyObjectId(user_id)})
+            # Try to find user by string _id first
+            user_doc = await self.admin_users_collection.find_one({"_id": user_id})
+            
+            # If not found, try by ObjectId (for backward compatibility)
+            if not user_doc:
+                try:
+                    from bson import ObjectId
+                    user_doc = await self.admin_users_collection.find_one({"_id": ObjectId(user_id)})
+                except:
+                    pass
+            
             if not user_doc:
                 return None
             
@@ -308,7 +318,6 @@ class AuthService:
                 locked_until=datetime.fromisoformat(user_doc["locked_until"]) if user_doc.get("locked_until") else None,
                 token_version=user_doc.get("token_version", 1)
             )
-            
         except Exception as e:
             logger.error(f"Get user error: {e}")
             return None

@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import hmac
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional
 from urllib.parse import unquote_plus
 
@@ -54,6 +54,20 @@ class SMSProcessor:
             # Create or get user ID
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
+            # Check if user is new (by checking if user limits exist in MongoDB)
+            user_limit_doc = await cost_tracker.user_limits_collection.find_one({"user_id": user_id})
+            is_new_user = user_limit_doc is None
+            if is_new_user:
+                # This will create the user limit record
+                await cost_tracker.get_user_limit(user_id)
+                # Send welcome message (does NOT count towards credits)
+                welcome_msg = (
+                    "Hey there! I'm Zara, your AI assistant. I have access to the latest OpenAI, Anthropic, and Google models. "
+                    "I can help you with research, writing, translations, brainstorming, and more. "
+                    "Just text me your question or task—I'm here to help!"
+                )
+                await SMSProcessor._send_free_sms(phone_number, welcome_msg, provider, provider_data.get("is_test_mode", False) if provider_data else False)
+            
             # Step 1: AI-powered message classification
             logger.info(f"🔍 [CLASSIFICATION] Starting AI classification for message: '{message_content}' from {phone_number}")
             
@@ -79,6 +93,9 @@ class SMSProcessor:
                 phone_number, message_content, provider, provider_data, classification_result
             )
             
+            # Extract test mode flag from provider data
+            is_test_mode = provider_data.get("is_test_mode", False) if provider_data else False
+            
             # Store incoming test message in test provider for admin dashboard
             if is_test_mode:
                 test_provider = sms_gateway.get_test_provider()
@@ -90,7 +107,7 @@ class SMSProcessor:
                         "provider": "africas_talking",
                         "message_id": f"test_in_{datetime.now(timezone.utc).timestamp()}",
                         "status": "received",
-                        "metadata": {"is_incoming": True, "message_id": message_id}
+                        "metadata": {"is_incoming": True}
                     }
                     test_provider.sent_messages.append(test_message)
                     
@@ -108,10 +125,59 @@ class SMSProcessor:
                     thinking_msg = "Nafikiria..."
                 
                 # Send thinking message for free (no cost tracking)
-                await SMSProcessor._send_free_sms(phone_number, thinking_msg, provider)
+                await SMSProcessor._send_free_sms(phone_number, thinking_msg, provider, is_test_mode)
                 
                 # Process language detection
                 language_analysis = await language_service.process_sms_text(message_content)
+                
+                # Use default provider for complexity check (or pick based on config)
+                provider_for_calc = provider if provider in ["claude-sonnet", "gemini-flash", "gpt-4o"] else "claude-sonnet"
+                from app.services.credit_calculator import credit_calculator
+                credit_calc = await credit_calculator.calculate_credits_needed(
+                    text=message_content,
+                    provider=provider_for_calc,
+                    language=language_analysis["detected_language"]
+                )
+                credits_needed = credit_calc["credits_needed"]
+                
+                # Check user credits
+                user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
+                if not user_credit_ok:
+                    # Calculate next reload time (next day at midnight UTC)
+                    now = datetime.now(timezone.utc)
+                    tomorrow = now + timedelta(days=1)
+                    next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                    reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                    
+                    credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                    if classification_result.detected_language == "sw":
+                        credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                    
+                    await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, provider, is_test_mode)
+                    # Optionally broadcast to websocket (live feed)
+                    try:
+                        message_dict = {
+                            "phone_number": phone_number,
+                            "message": credit_limit_msg,
+                            "provider": provider,
+                            "is_free": True,
+                            "is_test_mode": is_test_mode,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "status": "sent",
+                            "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
+                            "metadata": {"live_feed": True, "credit_limit": True}
+                        }
+                        asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                    except Exception as e:
+                        logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
+                    return {
+                        "success": False,
+                        "phone_number": phone_number,
+                        "message_type": "credit_limit_reached",
+                        "response_sent": credit_limit_msg,
+                        "classification": classification_result.__dict__,
+                        "credits_needed": credits_needed
+                    }
                 
                 # Enqueue AI processing request
                 ai_request = AIProcessingRequest(
@@ -136,8 +202,85 @@ class SMSProcessor:
                     "message_type": "ai_processing_queued",
                     "classification": classification_result.__dict__,
                     "thinking_sent": thinking_msg,
-                    "is_interruption": classification_result.is_interruption
+                    "is_interruption": classification_result.is_interruption,
+                    "credits_needed": credits_needed
                 }
+            
+            elif classification_result.next_action == NextAction.MEMORY_QUERY:
+                # Handle memory queries - retrieve previous conversation history
+                logger.info(f"🔍 [MEMORY] Processing memory query for {phone_number}: {message_content}")
+                
+                # Send immediate "Searching..." response (FREE - system feedback)
+                searching_msg = "Searching your conversation history..."
+                if classification_result.detected_language == "sw":
+                    searching_msg = "Ninafanya tafiti katika historia ya mazungumzo yako..."
+                
+                await SMSProcessor._send_free_sms(phone_number, searching_msg, provider, is_test_mode)
+                
+                # Retrieve conversation history from memory
+                try:
+                    # Initialize memory manager if needed
+                    if not memory_manager.initialized:
+                        await memory_manager.initialize()
+                    
+                    # Get user's conversation history
+                    history = await memory_manager.episodic_memory.get_user_history(user_id, limit=5)
+                    
+                    if history:
+                        # Format the history for the user
+                        memory_response = SMSProcessor._format_memory_response(history, classification_result.detected_language)
+                        
+                        await SMSProcessor._send_free_sms(phone_number, memory_response, provider, is_test_mode)
+                        
+                        logger.info(f"✅ [MEMORY] Memory query processed for {phone_number}: {len(history)} items found")
+                        
+                        return {
+                            "success": True,
+                            "phone_number": phone_number,
+                            "message_type": "memory_query_processed",
+                            "classification": classification_result.__dict__,
+                            "searching_sent": searching_msg,
+                            "memory_response_sent": memory_response,
+                            "history_items_found": len(history)
+                        }
+                    else:
+                        # No history found
+                        no_history_msg = "I don't have any previous conversation history for you yet."
+                        if classification_result.detected_language == "sw":
+                            no_history_msg = "Sina historia ya mazungumzo yako ya awali bado."
+                        
+                        await SMSProcessor._send_free_sms(phone_number, no_history_msg, provider, is_test_mode)
+                        
+                        logger.info(f"ℹ️ [MEMORY] No conversation history found for {phone_number}")
+                        
+                        return {
+                            "success": True,
+                            "phone_number": phone_number,
+                            "message_type": "memory_query_no_history",
+                            "classification": classification_result.__dict__,
+                            "searching_sent": searching_msg,
+                            "no_history_response_sent": no_history_msg
+                        }
+                        
+                except Exception as memory_error:
+                    logger.error(f"❌ [MEMORY] Error processing memory query for {phone_number}: {memory_error}")
+                    
+                    # Send error response
+                    memory_error_msg = "Sorry, I couldn't retrieve your conversation history. Please try again."
+                    if classification_result.detected_language == "sw":
+                        memory_error_msg = "Samahani, sikuweza kupata historia ya mazungumzo yako. Tafadhali jaribu tena."
+                    
+                    await SMSProcessor._send_free_sms(phone_number, memory_error_msg, provider, is_test_mode)
+                    
+                    return {
+                        "success": False,
+                        "phone_number": phone_number,
+                        "message_type": "memory_query_error",
+                        "classification": classification_result.__dict__,
+                        "searching_sent": searching_msg,
+                        "error_response_sent": memory_error_msg,
+                        "error": str(memory_error)
+                    }
             
             elif classification_result.next_action in [NextAction.PRIVACY_COMMAND, NextAction.CONSENT_COMMAND]:
                 # Handle privacy/consent commands immediately (FREE - system feedback)
@@ -287,7 +430,7 @@ class SMSProcessor:
                     "message": classification_result.message,
                     "reasoning": classification_result.reasoning,
                     "confidence": classification_result.confidence,
-                    "next_action": classification_result.next_action.value,
+                    "next_action": classification_result.next_action.value if hasattr(classification_result.next_action, 'value') else classification_result.next_action,
                     "summary": classification_result.summary,
                     "is_interruption": classification_result.is_interruption
                 },
@@ -306,8 +449,43 @@ class SMSProcessor:
             
         except Exception as e:
             log_error(e, {"operation": "log_message_to_database", "phone_number": phone_number})
-            # Don't fail the main process if logging fails
-            pass
+    
+    @staticmethod
+    def _format_memory_response(history: list, language: str = "en") -> str:
+        """Format conversation history for SMS display."""
+        try:
+            if not history:
+                return "No conversation history found."
+            
+            # Limit to last 3 interactions to keep SMS short
+            recent_history = history[:3]
+            
+            if language == "sw":
+                # Swahili format
+                response = "Historia ya mazungumzo yako ya hivi karibuni:\n\n"
+                for i, item in enumerate(recent_history, 1):
+                    query = item.get("content", {}).get("query", "Unknown")
+                    response += f"{i}. Swali: {query[:50]}...\n"
+                    if i < len(recent_history):
+                        response += "\n"
+            else:
+                # English format
+                response = "Your recent conversation history:\n\n"
+                for i, item in enumerate(recent_history, 1):
+                    query = item.get("content", {}).get("query", "Unknown")
+                    response += f"{i}. Question: {query[:50]}...\n"
+                    if i < len(recent_history):
+                        response += "\n"
+            
+            # Truncate if too long for SMS
+            if len(response) > 160:
+                response = response[:157] + "..."
+            
+            return response
+            
+        except Exception as e:
+            logger.error(f"Error formatting memory response: {e}")
+            return "Error retrieving conversation history."
 
 
 def verify_africas_talking_signature(request_body: bytes, signature: str) -> bool:
@@ -413,6 +591,9 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             classification_result
         )
         
+        # Extract test mode flag from provider data
+        is_test_mode = form_data.get("is_test_mode", False) if form_data else False
+        
         # Store incoming test message in test provider for admin dashboard
         if is_test_mode:
             test_provider = sms_gateway.get_test_provider()
@@ -424,7 +605,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     "provider": "africas_talking",
                     "message_id": f"test_in_{datetime.now(timezone.utc).timestamp()}",
                     "status": "received",
-                    "metadata": {"is_incoming": True, "message_id": message_id}
+                    "metadata": {"is_incoming": True}
                 }
                 test_provider.sent_messages.append(test_message)
                 
@@ -608,6 +789,9 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             classification_result
         )
         
+        # Extract test mode flag from provider data
+        is_test_mode = form_data.get("is_test_mode", False) if form_data else False
+        
         # Store incoming test message in test provider for admin dashboard
         if is_test_mode:
             test_provider = sms_gateway.get_test_provider()
@@ -619,7 +803,7 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
                     "provider": "twilio",
                     "message_id": f"test_in_{datetime.now(timezone.utc).timestamp()}",
                     "status": "received",
-                    "metadata": {"is_incoming": True, "message_id": message_sid}
+                    "metadata": {"is_incoming": True}
                 }
                 test_provider.sent_messages.append(test_message)
                 

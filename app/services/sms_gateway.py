@@ -198,6 +198,7 @@ class AfricasTalkingSMSProvider(BaseSMSProvider):
     
     def __init__(self):
         super().__init__("africas_talking")
+        # Credentials loaded from settings.sms_gateway.africas_talking_api_key and africas_talking_username
         self.api_key = settings.sms_gateway.africas_talking_api_key
         self.username = settings.sms_gateway.africas_talking_username
         self.base_url = "https://api.africastalking.com/version1"

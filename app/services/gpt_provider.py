@@ -2,57 +2,52 @@ import asyncio
 import time
 import uuid
 from typing import Any, Dict
-from app.services.base_provider import BaseAIProvider
+from app.services.base_provider import BaseAIProvider, generate_system_prompt
 from app.core.config import settings
 from openai import AsyncOpenAI
 import logging
 
 logger = logging.getLogger(__name__)
 
-class GPT4OMiniProvider(BaseAIProvider):
-    """OpenAI GPT-4o-mini provider for structured, complex analysis."""
+class GPT4oProvider(BaseAIProvider):
+    """OpenAI GPT-4o provider with web search for real-time information."""
 
     def __init__(self):
-        super().__init__("gpt-4o-mini", settings.ai_provider.gpt4o_mini_cost)
+        super().__init__("gpt-4o", settings.ai_provider.gpt_4o_cost)
         if not settings.ai_provider.openai_api_key:
             raise ValueError("OpenAI API key not configured")
         self.client = AsyncOpenAI(api_key=settings.ai_provider.openai_api_key)
 
     async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Make OpenAI API call with structured output (function calling/JSON schema mode)."""
+        """Make GPT-4o API call with web search for real-time information."""
         start_time = time.time()
         request_id = str(uuid.uuid4())
         
-        system_prompt = """You are an AI assistant for SMS users in Africa. Provide concise, accurate answers in 160 characters or less. Focus on facts and practical information. If asked about prices, weather, or simple facts, give direct answers without explanation."""
-        if context:
-            user_location = context.get("location", "")
-            user_language = context.get("language", "en")
-            if user_location:
-                system_prompt += f" User is in {user_location}."
-            if user_language != "en":
-                system_prompt += f" Respond in {user_language} if possible."
+        system_prompt = generate_system_prompt(query, context)
         
         try:
+            # Use GPT-4o with web search
             response = await self.client.chat.completions.create(
-                model="gpt-4o-mini",
+                model="gpt-4o",
+                max_tokens=500,  # Increased for more detailed responses
+                temperature=0.1,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": query}
                 ],
-                max_tokens=150,
-                temperature=0.1,
-                response_format={"type": "json_object"}
+                # Enable web search for real-time information
+                tools=[{"type": "web_search"}]
             )
             
             if not response.choices or not response.choices[0].message.content:
-                raise ValueError("Empty response from OpenAI")
+                raise ValueError("Empty response from GPT-4o")
             
             content = response.choices[0].message.content.strip()
             latency_ms = (time.time() - start_time) * 1000
             tokens_used = response.usage.total_tokens if response.usage else 0
             
             # After receiving the response from OpenAI API
-            logger.info(f"[GPT] Raw response: {repr(response)}")
+            logger.info(f"[GPT-4O] Raw response: {repr(response)}")
             
             return {
                 "content": content,
@@ -60,9 +55,9 @@ class GPT4OMiniProvider(BaseAIProvider):
                 "input_tokens": response.usage.prompt_tokens if response.usage else 0,
                 "output_tokens": response.usage.completion_tokens if response.usage else 0,
                 "metadata": {
-                    "model": "gpt-4o-mini",
+                    "model": "gpt-4o",
                     "finish_reason": response.choices[0].finish_reason,
-                    "provider": "gpt-4o-mini",
+                    "provider": "gpt-4o",
                     "cost": self.cost_per_token,
                     "latency_ms": latency_ms,
                     "request_id": request_id,
@@ -70,9 +65,10 @@ class GPT4OMiniProvider(BaseAIProvider):
                     "rate_limit_status": "ok",
                     "provider_status": "healthy",
                     "error_type": None,
-                    "fallback_used": False
+                    "fallback_used": False,
+                    "web_search_used": True
                 }
             }
         except Exception as e:
             latency_ms = (time.time() - start_time) * 1000
-            raise Exception(f"OpenAI API error: {str(e)}") 
+            raise Exception(f"GPT-4o API error: {str(e)}") 

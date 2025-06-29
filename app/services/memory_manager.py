@@ -16,6 +16,7 @@ from chromadb.config import Settings as ChromaSettings
 from ..core.config import settings
 from ..core.logging import log_memory_access, log_error, logger
 from ..models.base import MemoryType, User, MemoryEntry, SessionData
+from app.utils import fix_mongo_ids
 
 
 @dataclass
@@ -217,7 +218,7 @@ class EpisodicMemoryManager:
                               ai_provider: str, cost: float, 
                               context: Dict[str, Any] = None):
         """Store user interaction in episodic memory."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -244,7 +245,7 @@ class EpisodicMemoryManager:
     
     async def get_user_history(self, user_id: str, limit: int = 10) -> List[Dict[str, Any]]:
         """Get recent user interaction history."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -256,7 +257,7 @@ class EpisodicMemoryManager:
             
             history = await cursor.to_list(length=limit)
             log_memory_access("retrieve", user_id, "episodic")
-            return history
+            return fix_mongo_ids(history)
         except Exception as e:
             log_error(e, {"operation": "get_history", "user_id": user_id})
             return []
@@ -264,7 +265,7 @@ class EpisodicMemoryManager:
     async def get_similar_interactions(self, user_id: str, query: str, 
                                      limit: int = 5) -> List[Dict[str, Any]]:
         """Get similar past interactions for context."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -298,7 +299,7 @@ class EpisodicMemoryManager:
     
     async def cleanup_old_memories(self):
         """Clean up old episodic memories."""
-        if not self.collection:
+        if self.collection is None:
             return
         
         try:
@@ -396,7 +397,7 @@ class SemanticMemoryManager:
     async def search_knowledge(self, query: str, location: str = None,
                              n_results: int = 3) -> List[Dict[str, Any]]:
         """Search African knowledge base."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -430,7 +431,7 @@ class SemanticMemoryManager:
     async def add_knowledge(self, content: str, metadata: Dict[str, Any],
                           knowledge_id: str = None):
         """Add new knowledge to the base."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -478,7 +479,7 @@ class MetaMemoryManager:
                                   ai_provider: str, cost: float, 
                                   latency_ms: float, success: bool):
         """Record AI provider performance for learning."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -499,7 +500,7 @@ class MetaMemoryManager:
     
     async def get_optimal_provider(self, query_type: str) -> Optional[str]:
         """Get optimal AI provider based on historical performance."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:

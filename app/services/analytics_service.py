@@ -71,7 +71,7 @@ class ConsentManager:
     
     async def get_user_consent(self, user_id: str) -> Optional[UserConsent]:
         """Get user consent record."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -85,7 +85,7 @@ class ConsentManager:
     
     async def create_default_consent(self, user_id: str, phone_number: str) -> UserConsent:
         """Create default consent record (essential services only)."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -107,7 +107,7 @@ class ConsentManager:
     
     async def update_consent(self, user_id: str, consent_updates: Dict[str, bool]) -> bool:
         """Update user consent preferences."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -131,7 +131,7 @@ class ConsentManager:
     
     async def withdraw_consent(self, user_id: str, reason: str = None) -> bool:
         """Withdraw all user consent."""
-        if not self.collection:
+        if self.collection is None:
             await self.initialize()
         
         try:
@@ -252,8 +252,9 @@ class AnalyticsService:
     def __init__(self):
         self.db_client = None
         self.db = None
+        self.redis_client = None
         self.consent_manager = ConsentManager()
-        self.anonymizer = DataAnonymizer()
+        self.data_anonymizer = DataAnonymizer()
         
         # Collections
         self.activity_collection = None
@@ -263,6 +264,7 @@ class AnalyticsService:
         
         # Retention policies
         self.retention_policies = self._initialize_retention_policies()
+        self.initialized = False  # Add initialization tracking
     
     async def initialize(self):
         """Initialize analytics service."""
@@ -284,6 +286,7 @@ class AnalyticsService:
             await self.consent_manager.initialize()
             
             logger.info("Analytics service initialized")
+            self.initialized = True
         except Exception as e:
             logger.error(f"Failed to initialize analytics service: {e}")
             raise
@@ -386,6 +389,9 @@ class AnalyticsService:
     
     async def track_user_activity(self, context: AnalyticsContext) -> bool:
         """Track user activity with privacy compliance."""
+        if self.activity_collection is None:
+            await self.initialize()
+        
         try:
             # Get user consent
             consent = await self.consent_manager.get_user_consent(context.user_id)
@@ -402,18 +408,18 @@ class AnalyticsService:
             
             # Create anonymized activity record
             activity = AnonymizedUserActivity(
-                user_hash=self.anonymizer.hash_identifier(context.user_id),
-                session_hash=self.anonymizer.hash_identifier(context.session_id),
+                user_hash=self.data_anonymizer.hash_identifier(context.user_id),
+                session_hash=self.data_anonymizer.hash_identifier(context.session_id),
                 activity_type="sms_query",
-                activity_category=self.anonymizer.classify_query_intent(context.query),
+                activity_category=self.data_anonymizer.classify_query_intent(context.query),
                 timestamp=context.timestamp,
-                query_intent=self.anonymizer.classify_query_intent(context.query),
+                query_intent=self.data_anonymizer.classify_query_intent(context.query),
                 language_used=context.detected_language,
                 response_success=context.success,
                 response_time_ms=context.latency_ms,
                 ai_provider_used=context.ai_provider,
                 cost_incurred=context.cost,
-                region=self.anonymizer.generalize_location(context.location),
+                region=self.data_anonymizer.generalize_location(context.location),
                 country="KE" if context.location else None,
                 tags=[context.query_intent, context.detected_language],
                 importance_score=0.5
@@ -449,8 +455,8 @@ class AnalyticsService:
         try:
             # Only track system-level metrics for users without analytics consent
             essential_activity = AnonymizedUserActivity(
-                user_hash=self.anonymizer.hash_identifier(context.user_id),
-                session_hash=self.anonymizer.hash_identifier(context.session_id),
+                user_hash=self.data_anonymizer.hash_identifier(context.user_id),
+                session_hash=self.data_anonymizer.hash_identifier(context.session_id),
                 activity_type="sms_query",
                 activity_category="essential",
                 timestamp=context.timestamp,
@@ -472,7 +478,7 @@ class AnalyticsService:
     async def _update_user_profile(self, context: AnalyticsContext):
         """Update user behavior profile."""
         try:
-            user_hash = self.anonymizer.hash_identifier(context.user_id)
+            user_hash = self.data_anonymizer.hash_identifier(context.user_id)
             
             # Get existing profile or create new one
             existing_profile = await self.profile_collection.find_one({"user_hash": user_hash})
@@ -488,7 +494,7 @@ class AnalyticsService:
                 profile.average_cost_per_query = profile.total_cost / profile.total_interactions
                 
                 # Update intent distribution
-                intent = self.anonymizer.classify_query_intent(context.query)
+                intent = self.data_anonymizer.classify_query_intent(context.query)
                 profile.intent_distribution[intent] = profile.intent_distribution.get(intent, 0) + 1
                 
                 # Update primary intent
@@ -501,7 +507,7 @@ class AnalyticsService:
                 
                 # Update geographic data
                 if context.location:
-                    region = self.anonymizer.generalize_location(context.location)
+                    region = self.data_anonymizer.generalize_location(context.location)
                     if region not in profile.regions_used:
                         profile.regions_used.append(region)
                     if not profile.primary_region:
@@ -523,10 +529,10 @@ class AnalyticsService:
                     first_interaction=context.timestamp,
                     last_interaction=context.timestamp,
                     preferred_language=context.detected_language,
-                    primary_intent=self.anonymizer.classify_query_intent(context.query),
-                    intent_distribution={self.anonymizer.classify_query_intent(context.query): 1},
-                    primary_region=self.anonymizer.generalize_location(context.location),
-                    regions_used=[self.anonymizer.generalize_location(context.location)] if context.location else [],
+                    primary_intent=self.data_anonymizer.classify_query_intent(context.query),
+                    intent_distribution={self.data_anonymizer.classify_query_intent(context.query): 1},
+                    primary_region=self.data_anonymizer.generalize_location(context.location),
+                    regions_used=[self.data_anonymizer.generalize_location(context.location)] if context.location else [],
                     total_cost=context.cost,
                     average_cost_per_query=context.cost,
                     session_frequency=1.0,
