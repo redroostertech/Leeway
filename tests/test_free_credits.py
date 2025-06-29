@@ -35,11 +35,11 @@ async def test_free_credits_system():
     
     # Get user limit (should create new user with free credits)
     user_limit = await cost_tracker.get_user_limit(new_user_id)
-    print(f"   New user daily limit: ${user_limit.daily_limit:.4f}")
-    print(f"   New user monthly limit: ${user_limit.monthly_limit:.4f}")
+    print(f"   New user daily credits: {user_limit.daily_credits}")
+    print(f"   New user monthly credits: {user_limit.monthly_credits}")
     
-    assert user_limit.daily_limit == initial_credits, f"Expected ${initial_credits}, got ${user_limit.daily_limit}"
-    assert user_limit.monthly_limit == initial_credits, f"Expected ${initial_credits}, got ${user_limit.monthly_limit}"
+    assert user_limit.daily_credits == initial_credits, f"Expected {initial_credits}, got {user_limit.daily_credits}"
+    assert user_limit.monthly_credits == initial_credits, f"Expected {initial_credits}, got {user_limit.monthly_credits}"
     print("✅ New user gets correct free credits")
     
     # Test 3: Test credit purchase simulation
@@ -47,21 +47,21 @@ async def test_free_credits_system():
     purchase_amount = 0.05  # $0.05 purchase
     
     # Simulate purchase by updating limits
-    new_daily_limit = user_limit.daily_limit + purchase_amount
-    new_monthly_limit = user_limit.monthly_limit + purchase_amount
+    new_daily_credits = user_limit.daily_credits + purchase_amount
+    new_monthly_credits = user_limit.monthly_credits + purchase_amount
     
-    await cost_tracker.set_user_limit(new_user_id, new_daily_limit, new_monthly_limit, True)
+    await cost_tracker.set_user_limit(new_user_id, new_daily_credits, new_monthly_credits, True)
     
     # Verify purchase
     updated_limit = await cost_tracker.get_user_limit(new_user_id)
-    print(f"   After purchase - daily limit: ${updated_limit.daily_limit:.4f}")
-    print(f"   After purchase - monthly limit: ${updated_limit.monthly_limit:.4f}")
+    print(f"   After purchase - daily credits: {updated_limit.daily_credits}")
+    print(f"   After purchase - monthly credits: {updated_limit.monthly_credits}")
     
     expected_daily = initial_credits + purchase_amount
     expected_monthly = initial_credits + purchase_amount
     
-    assert updated_limit.daily_limit == expected_daily, f"Expected ${expected_daily}, got ${updated_limit.daily_limit}"
-    assert updated_limit.monthly_limit == expected_monthly, f"Expected ${expected_monthly}, got ${updated_limit.monthly_limit}"
+    assert updated_limit.daily_credits == expected_daily, f"Expected {expected_daily}, got {updated_limit.daily_credits}"
+    assert updated_limit.monthly_credits == expected_monthly, f"Expected {expected_monthly}, got {updated_limit.monthly_credits}"
     print("✅ Credit purchase works correctly")
     
     # Test 4: Test cost tracking with free credits
@@ -99,7 +99,7 @@ async def test_free_credits_system():
     
     # This should fail because user only has $0.01 free credits + $0.05 purchased = $0.06 total
     # But they've already used $0.00010, so remaining is $0.0599, which is less than $0.02
-    expected_can_afford = (updated_limit.daily_limit - daily_usage) >= 0.02
+    expected_can_afford = (updated_limit.daily_credits - daily_usage) >= 0.02
     assert can_afford_large == expected_can_afford, f"Expected {expected_can_afford}, got {can_afford_large}"
     print("✅ Limit enforcement works correctly")
     

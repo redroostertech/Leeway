@@ -195,6 +195,8 @@ async def test_cost_summary_endpoint():
                     print(f"   Total usage: ${summary.get('total_usage', 0):.4f}")
                     print(f"   Daily limit: ${summary.get('daily_limit', 0):.2f}")
                     print(f"   Monthly limit: ${summary.get('monthly_limit', 0):.2f}")
+                    print(f"   Daily credits: {summary.get('daily_credits', 0)}")
+                    print(f"   Monthly credits: {summary.get('monthly_credits', 0)}")
                     print(f"   Breakdown items: {len(summary.get('breakdown', []))}")
                 else:
                     print(f"❌ Daily cost summary failed: {response.status}")

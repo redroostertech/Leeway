@@ -172,8 +172,8 @@ class Phase1Tester:
         
         from app.services.cost_tracker import cost_tracker
         
-        # Set test user limits
-        await cost_tracker.set_user_limit(self.test_user_id, daily_limit=10.0, monthly_limit=50.0, is_active=True)
+        # Set up test user with credits
+        await cost_tracker.set_user_limit(self.test_user_id, daily_credits=10, monthly_credits=50, is_active=True)
         print("✅ User limits set")
         
         # Check if user can afford query

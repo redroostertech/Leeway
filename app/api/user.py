@@ -187,45 +187,24 @@ async def get_user_cost_summary(
         raise HTTPException(status_code=403, detail="Invalid user access")
     
     try:
-        # Get user's cost limit
+        # Get user limits and usage
         user_limit = await cost_tracker.get_user_limit(current_user_id)
+        daily_usage = await cost_tracker.get_user_credits_usage(current_user_id, 'daily')
+        monthly_usage = await cost_tracker.get_user_credits_usage(current_user_id, 'monthly')
         
-        # Get user's usage for the period
-        usage = await cost_tracker.get_user_usage(current_user_id, period)
-        
-        # Get recent cost events for breakdown
-        mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
-        db = mongo_client.sms_ai_service
-        cost_events = db.cost_events
-        
-        # Get cost breakdown by type
-        pipeline = [
-            {"$match": {"user_id": current_user_id}},
-            {"$group": {
-                "_id": "$event_type",
-                "total_cost": {"$sum": "$amount"},
-                "count": {"$sum": 1}
-            }}
-        ]
-        
-        breakdown = []
-        async for doc in cost_events.aggregate(pipeline):
-            breakdown.append({
-                "event_type": doc["_id"],
-                "total_cost": doc["total_cost"],
-                "count": doc["count"]
-            })
+        # Calculate remaining credits
+        daily_remaining = max(0, user_limit.daily_credits - daily_usage)
+        monthly_remaining = max(0, user_limit.monthly_credits - monthly_usage)
         
         return {
-            "success": True,
-            "data": {
-                "period": period,
-                "total_usage": usage,
-                "daily_limit": user_limit.daily_limit,
-                "monthly_limit": user_limit.monthly_limit,
-                "is_active": user_limit.is_active,
-                "breakdown": breakdown
-            }
+            "user_id": current_user_id,
+            "daily_credits": user_limit.daily_credits,
+            "monthly_credits": user_limit.monthly_credits,
+            "daily_usage": daily_usage,
+            "monthly_usage": monthly_usage,
+            "daily_remaining": daily_remaining,
+            "monthly_remaining": monthly_remaining,
+            "is_active": user_limit.is_active
         }
         
     except Exception as e:

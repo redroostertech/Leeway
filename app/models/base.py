@@ -18,10 +18,14 @@ class PyObjectId(ObjectId):
         yield cls.validate
 
     @classmethod
-    def validate(cls, v):
-        if not ObjectId.is_valid(v):
-            raise ValueError("Invalid ObjectId")
-        return ObjectId(v)
+    def validate(cls, v, handler=None):
+        if isinstance(v, ObjectId):
+            return v
+        if isinstance(v, str):
+            if not ObjectId.is_valid(v):
+                raise ValueError("Invalid ObjectId")
+            return ObjectId(v)
+        raise ValueError("Invalid ObjectId format")
 
     @classmethod
     def __get_pydantic_json_schema__(cls, _source_type, _handler):
@@ -53,6 +57,7 @@ class Language(str, Enum):
 class MessageStatus(str, Enum):
     """Message status options."""
     PENDING = "pending"
+    RECEIVED = "received"
     SENT = "sent"
     DELIVERED = "delivered"
     FAILED = "failed"
@@ -84,7 +89,8 @@ class BaseModelWithId(BaseModel):
     
     model_config = {
         "arbitrary_types_allowed": True,
-        "json_encoders": {ObjectId: str}
+        "json_encoders": {ObjectId: str},
+        "populate_by_name": True
     }
 
     def dict(self, **kwargs):

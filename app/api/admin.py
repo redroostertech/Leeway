@@ -581,14 +581,18 @@ async def get_user_limit(user_id: str, current_user: AdminUser = Depends(require
 @router.put("/api/user-limits/{user_id}")
 async def update_user_limit(
     user_id: str,
-    daily_limit: float = Query(..., gt=0),
-    monthly_limit: float = Query(..., gt=0),
+    daily_credits: int = Query(..., gt=0),
+    monthly_credits: int = Query(..., gt=0),
     is_active: bool = Query(True),
     current_user: AdminUser = Depends(require_admin)
 ):
-    """Update a user's daily/monthly cost limits and activation status."""
-    await cost_tracker.set_user_limit(user_id, daily_limit, monthly_limit, is_active)
-    return {"success": True, "message": "User limit updated"}
+    """Update user credit limits."""
+    try:
+        await cost_tracker.set_user_limit(user_id, daily_credits, monthly_credits, is_active)
+        return {"success": True, "message": f"User limits updated for {user_id}"}
+    except Exception as e:
+        logger.error(f"Error updating user limits: {e}")
+        raise HTTPException(status_code=500, detail="Failed to update user limits")
 
 
 @router.get("/api/cost-events")
@@ -697,19 +701,19 @@ async def get_test_credits(
         # Get user limit (which represents available credits)
         user_limit = await cost_tracker.get_user_limit(user_id)
         
-        # Get current usage
-        daily_usage = await cost_tracker.get_user_usage(user_id, 'daily')
-        monthly_usage = await cost_tracker.get_user_usage(user_id, 'monthly')
+        # Get current usage (credits)
+        daily_usage = await cost_tracker.get_user_credits_usage(user_id, 'daily')
+        monthly_usage = await cost_tracker.get_user_credits_usage(user_id, 'monthly')
         
         # Calculate remaining credits
-        daily_remaining = max(0, user_limit.daily_limit - daily_usage)
-        monthly_remaining = max(0, user_limit.monthly_limit - monthly_usage)
+        daily_remaining = max(0, user_limit.daily_credits - daily_usage)
+        monthly_remaining = max(0, user_limit.monthly_credits - monthly_usage)
         
         return {
             "phone_number": phone_number,
             "user_id": user_id,
-            "daily_limit": user_limit.daily_limit,
-            "monthly_limit": user_limit.monthly_limit,
+            "daily_credits": user_limit.daily_credits,
+            "monthly_credits": user_limit.monthly_credits,
             "daily_usage": daily_usage,
             "monthly_usage": monthly_usage,
             "daily_remaining": daily_remaining,
@@ -726,7 +730,7 @@ async def get_test_credits(
 @router.put("/api/test/credits/{phone_number}")
 async def set_test_credits(
     phone_number: str,
-    credits: float = Query(..., ge=0),
+    credits: int = Query(..., ge=0),
     current_user: AdminUser = Depends(require_operator)
 ):
     """Set test credits for a phone number."""
@@ -739,15 +743,15 @@ async def set_test_credits(
         user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
         
         # Set both daily and monthly limits to the specified credits
-        await cost_tracker.set_user_limit(user_id, daily_limit=credits, monthly_limit=credits, is_active=True)
+        await cost_tracker.set_user_limit(user_id, daily_credits=credits, monthly_credits=credits, is_active=True)
         
         logger.info(f"Test credits set for {phone_number}: {credits} by {current_user.username}")
         
         return {
             "phone_number": phone_number,
             "user_id": user_id,
-            "daily_limit": credits,
-            "monthly_limit": credits,
+            "daily_credits": credits,
+            "monthly_credits": credits,
             "is_test_mode": True,
             "message": f"Test credits set to {credits}"
         }
@@ -760,7 +764,7 @@ async def set_test_credits(
 @router.post("/api/test/credits/{phone_number}/simulate-purchase")
 async def simulate_test_purchase(
     phone_number: str,
-    purchase_amount: float = Query(..., gt=0),
+    purchase_amount: int = Query(..., gt=0),
     current_user: AdminUser = Depends(require_operator)
 ):
     """Simulate a credit purchase for testing."""
@@ -775,24 +779,24 @@ async def simulate_test_purchase(
         user_limit = await cost_tracker.get_user_limit(user_id)
         
         # Add purchase amount to both daily and monthly limits
-        new_daily_limit = user_limit.daily_limit + purchase_amount
-        new_monthly_limit = user_limit.monthly_limit + purchase_amount
+        new_daily_credits = user_limit.daily_credits + purchase_amount
+        new_monthly_credits = user_limit.monthly_credits + purchase_amount
         
         # Update user limits
-        await cost_tracker.set_user_limit(user_id, daily_limit=new_daily_limit, monthly_limit=new_monthly_limit, is_active=True)
+        await cost_tracker.set_user_limit(user_id, daily_credits=new_daily_credits, monthly_credits=new_monthly_credits, is_active=True)
         
         # Log the purchase event
-        await cost_tracker.track_cost(
+        await cost_tracker.track_credits(
             user_id=user_id,
+            credits_used=purchase_amount,
             cost_type=CostType.AI_QUERY,  # Using AI_QUERY as a placeholder for purchase events
-            amount=purchase_amount,
             metadata={
                 "provider": "test",
                 "phone_number": phone_number,
-                "previous_daily_limit": user_limit.daily_limit,
-                "previous_monthly_limit": user_limit.monthly_limit,
-                "new_daily_limit": new_daily_limit,
-                "new_monthly_limit": new_monthly_limit,
+                "previous_daily_credits": user_limit.daily_credits,
+                "previous_monthly_credits": user_limit.monthly_credits,
+                "new_daily_credits": new_daily_credits,
+                "new_monthly_credits": new_monthly_credits,
                 "event_type": "purchase",
                 "is_test_mode": True
             }
@@ -804,10 +808,10 @@ async def simulate_test_purchase(
             "phone_number": phone_number,
             "user_id": user_id,
             "purchase_amount": purchase_amount,
-            "previous_daily_limit": user_limit.daily_limit,
-            "previous_monthly_limit": user_limit.monthly_limit,
-            "new_daily_limit": new_daily_limit,
-            "new_monthly_limit": new_monthly_limit,
+            "previous_daily_credits": user_limit.daily_credits,
+            "previous_monthly_credits": user_limit.monthly_credits,
+            "new_daily_credits": new_daily_credits,
+            "new_monthly_credits": new_monthly_credits,
             "is_test_mode": True,
             "message": f"Test purchase of {purchase_amount} credits successful"
         }
@@ -834,18 +838,18 @@ async def simulate_test_expiry(
         user_limit = await cost_tracker.get_user_limit(user_id)
         
         # Set limits to 0 (expired)
-        await cost_tracker.set_user_limit(user_id, daily_limit=0.0, monthly_limit=0.0, is_active=True)
+        await cost_tracker.set_user_limit(user_id, daily_credits=0, monthly_credits=0, is_active=True)
         
         # Log the expiry event
-        await cost_tracker.track_cost(
+        await cost_tracker.track_credits(
             user_id=user_id,
+            credits_used=user_limit.daily_credits + user_limit.monthly_credits,
             cost_type=CostType.AI_QUERY,  # Using AI_QUERY as a placeholder for expiry events
-            amount=user_limit.daily_limit + user_limit.monthly_limit,
             metadata={
                 "provider": "test",
                 "phone_number": phone_number,
-                "previous_daily_limit": user_limit.daily_limit,
-                "previous_monthly_limit": user_limit.monthly_limit,
+                "previous_daily_credits": user_limit.daily_credits,
+                "previous_monthly_credits": user_limit.monthly_credits,
                 "event_type": "expiry",
                 "is_test_mode": True
             }
@@ -856,12 +860,12 @@ async def simulate_test_expiry(
         return {
             "phone_number": phone_number,
             "user_id": user_id,
-            "previous_daily_limit": user_limit.daily_limit,
-            "previous_monthly_limit": user_limit.monthly_limit,
-            "new_daily_limit": 0.0,
-            "new_monthly_limit": 0.0,
+            "previous_daily_credits": user_limit.daily_credits,
+            "previous_monthly_credits": user_limit.monthly_credits,
+            "new_daily_credits": 0,
+            "new_monthly_credits": 0,
             "is_test_mode": True,
-            "message": f"Test credit expiry simulated - credits reduced from {user_limit.daily_limit + user_limit.monthly_limit} to 0"
+            "message": f"Test credit expiry simulated - credits reduced from {user_limit.daily_credits + user_limit.monthly_credits} to 0"
         }
         
     except Exception as e:
@@ -998,4 +1002,91 @@ async def send_test_webhook(
         
     except Exception as e:
         logger.error(f"Error sending test webhook: {e}")
-        raise HTTPException(status_code=500, detail="Failed to send test webhook") 
+        raise HTTPException(status_code=500, detail="Failed to send test webhook")
+
+
+@router.get("/test/ai-tasks")
+async def get_test_ai_tasks(
+    phone_number: Optional[str] = Query(None, description="Filter by phone number"),
+    limit: int = Query(50, ge=1, le=100, description="Number of tasks to return"),
+    current_admin: AdminUser = Depends(get_current_admin_user)
+):
+    """Get test AI processing tasks."""
+    try:
+        # Check if user has permission to view test data
+        if current_admin.role not in [AdminRole.ADMIN, AdminRole.SUPER_ADMIN]:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        
+        tasks = await test_task_service.get_test_tasks(phone_number, limit)
+        
+        return {
+            "success": True,
+            "tasks": tasks,
+            "count": len(tasks),
+            "phone_number_filter": phone_number
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_error(e, {"operation": "get_test_ai_tasks"})
+        raise HTTPException(status_code=500, detail="Failed to get test tasks")
+
+
+@router.delete("/test/ai-tasks")
+async def clear_test_ai_tasks(
+    phone_number: Optional[str] = Query(None, description="Clear tasks for specific phone number only"),
+    current_admin: AdminUser = Depends(get_current_admin_user)
+):
+    """Clear test AI processing tasks."""
+    try:
+        # Check if user has permission to manage test data
+        if current_admin.role not in [AdminRole.ADMIN, AdminRole.SUPER_ADMIN]:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        
+        deleted_count = await test_task_service.clear_test_tasks(phone_number)
+        
+        return {
+            "success": True,
+            "deleted_count": deleted_count,
+            "phone_number_filter": phone_number
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_error(e, {"operation": "clear_test_ai_tasks"})
+        raise HTTPException(status_code=500, detail="Failed to clear test tasks")
+
+
+@router.get("/test/ai-tasks/{task_id}")
+async def get_test_ai_task(
+    task_id: str,
+    current_admin: AdminUser = Depends(get_current_admin_user)
+):
+    """Get a specific test AI processing task."""
+    try:
+        # Check if user has permission to view test data
+        if current_admin.role not in [AdminRole.ADMIN, AdminRole.SUPER_ADMIN]:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        
+        # Get the specific task
+        task = await test_task_service.test_tasks_collection.find_one({"task_id": task_id})
+        
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        
+        # Convert ObjectId to string
+        if "_id" in task:
+            task["_id"] = str(task["_id"])
+        
+        return {
+            "success": True,
+            "task": task
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_error(e, {"operation": "get_test_ai_task", "task_id": task_id})
+        raise HTTPException(status_code=500, detail="Failed to get test task") 

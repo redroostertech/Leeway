@@ -21,6 +21,7 @@ from .services.sms_gateway import sms_gateway
 from .services.ai_router import ai_router
 from .services.auth_service import auth_service
 from .services.queue_processor import queue_processor
+from .services.admin_service import test_task_service
 
 
 # Startup and shutdown events
@@ -49,10 +50,21 @@ async def lifespan(app: FastAPI):
         # await auth_service.initialize_default_users()
         
         # Initialize queue processor
-        await queue_processor.initialize()
+        try:
+            await queue_processor.initialize()
+            # Start queue processing in background
+            asyncio.create_task(queue_processor.start_processing())
+            logger.info("Queue processor initialized and started")
+        except Exception as e:
+            logger.warning(f"Queue processor initialization failed: {e}")
+            logger.warning("Server will start without queue processing (AI requests will not be processed)")
         
-        # Start queue processing in background
-        asyncio.create_task(queue_processor.start_processing())
+        # Initialize test task service
+        try:
+            await test_task_service.initialize()
+            logger.info("Test task service initialized")
+        except Exception as e:
+            logger.warning(f"Test task service initialization failed: {e}")
         
         # Services are initialized in their constructors
         # but we can verify they're working

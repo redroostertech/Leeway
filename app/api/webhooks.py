@@ -161,14 +161,14 @@ class SMSProcessor:
                     unsupported_msg = "Samahani, aina hii ya ujumbe haitengenezwi."
                 
                 await SMSProcessor._send_free_sms(phone_number, unsupported_msg, provider)
-                
-                return {
-                    "success": True,
-                    "phone_number": phone_number,
+            
+            return {
+                "success": True,
+                "phone_number": phone_number,
                     "message_type": "unsupported",
                     "response_sent": unsupported_msg,
                     "classification": classification_result.__dict__
-                }
+            }
             
         except Exception as e:
             log_error(e, {
@@ -330,7 +330,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
         
         # Classify the message to determine next action
         classification_result = await message_classifier.classify_message(
-            phone_number, message_content
+            message_content, phone_number
         )
         
         # Log the incoming message (use test storage if in test mode)
@@ -355,10 +355,19 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             
             await SMSProcessor._send_free_sms(phone_number, thinking_msg, "africas_talking", is_test_mode)
             
+            # Create user ID
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
+            # Process language detection
+            language_analysis = await language_service.process_sms_text(message_content)
+            
             # Enqueue AI processing request
             ai_request = AIProcessingRequest(
+                user_id=user_id,
                 phone_number=phone_number,
-                message_content=message_content,
+                original_message=message_content,
+                normalized_message=language_analysis["normalized_text"],
+                detected_language=language_analysis["detected_language"],
                 provider="africas_talking",
                 provider_data={
                     "message_id": message_id,
@@ -367,7 +376,10 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     "to": form_data.get("to", ""),
                     "is_test_mode": is_test_mode
                 },
-                classification_result=classification_result
+                classification_result=classification_result.__dict__,
+                timestamp=datetime.now(timezone.utc),
+                is_interruption=classification_result.is_interruption,
+                previous_context=classification_result.previous_context
             )
             
             await queue_processor.enqueue_ai_request(ai_request)
@@ -382,10 +394,19 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             
             await SMSProcessor._send_free_sms(phone_number, interruption_msg, "africas_talking", is_test_mode)
             
+            # Create user ID
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
+            # Process language detection
+            language_analysis = await language_service.process_sms_text(message_content)
+            
             # Enqueue AI processing request (will cancel previous)
             ai_request = AIProcessingRequest(
+                user_id=user_id,
                 phone_number=phone_number,
-                message_content=message_content,
+                original_message=message_content,
+                normalized_message=language_analysis["normalized_text"],
+                detected_language=language_analysis["detected_language"],
                 provider="africas_talking",
                 provider_data={
                     "message_id": message_id,
@@ -394,7 +415,10 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     "to": form_data.get("to", ""),
                     "is_test_mode": is_test_mode
                 },
-                classification_result=classification_result
+                classification_result=classification_result.__dict__,
+                timestamp=datetime.now(timezone.utc),
+                is_interruption=classification_result.is_interruption,
+                previous_context=classification_result.previous_context
             )
             
             await queue_processor.enqueue_ai_request(ai_request)
@@ -464,7 +488,7 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
         
         # Classify the message to determine next action
         classification_result = await message_classifier.classify_message(
-            phone_number, message_content
+            message_content, phone_number
         )
         
         # Log the incoming message (use test storage if in test mode)
@@ -490,10 +514,19 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             
             await SMSProcessor._send_free_sms(phone_number, thinking_msg, "twilio", is_test_mode)
             
+            # Create user ID
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
+            # Process language detection
+            language_analysis = await language_service.process_sms_text(message_content)
+            
             # Enqueue AI processing request
             ai_request = AIProcessingRequest(
+                user_id=user_id,
                 phone_number=phone_number,
-                message_content=message_content,
+                original_message=message_content,
+                normalized_message=language_analysis["normalized_text"],
+                detected_language=language_analysis["detected_language"],
                 provider="twilio",
                 provider_data={
                     "message_sid": message_sid,
@@ -503,7 +536,10 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
                     "sms_status": form_data.get("SmsStatus", ""),
                     "is_test_mode": is_test_mode
                 },
-                classification_result=classification_result
+                classification_result=classification_result.__dict__,
+                timestamp=datetime.now(timezone.utc),
+                is_interruption=classification_result.is_interruption,
+                previous_context=classification_result.previous_context
             )
             
             await queue_processor.enqueue_ai_request(ai_request)
@@ -518,10 +554,19 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             
             await SMSProcessor._send_free_sms(phone_number, interruption_msg, "twilio", is_test_mode)
             
+            # Create user ID
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
+            # Process language detection
+            language_analysis = await language_service.process_sms_text(message_content)
+            
             # Enqueue AI processing request (will cancel previous)
             ai_request = AIProcessingRequest(
+                user_id=user_id,
                 phone_number=phone_number,
-                message_content=message_content,
+                original_message=message_content,
+                normalized_message=language_analysis["normalized_text"],
+                detected_language=language_analysis["detected_language"],
                 provider="twilio",
                 provider_data={
                     "message_sid": message_sid,
@@ -531,7 +576,10 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
                     "sms_status": form_data.get("SmsStatus", ""),
                     "is_test_mode": is_test_mode
                 },
-                classification_result=classification_result
+                classification_result=classification_result.__dict__,
+                timestamp=datetime.now(timezone.utc),
+                is_interruption=classification_result.is_interruption,
+                previous_context=classification_result.previous_context
             )
             
             await queue_processor.enqueue_ai_request(ai_request)

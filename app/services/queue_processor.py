@@ -49,6 +49,7 @@ class QueueProcessor:
         self.sms_outgoing_queue = None
         self.is_running = False
         self.active_requests = {}  # Track active requests by phone number
+        self._cleanup_task = None
     
     async def initialize(self):
         """Initialize RabbitMQ connection and queues."""
@@ -101,19 +102,88 @@ class QueueProcessor:
     async def stop_processing(self):
         """Stop processing messages."""
         self.is_running = False
-        if self.connection:
-            await self.connection.close()
+        
+        # Cancel any pending cleanup task
+        if self._cleanup_task and not self._cleanup_task.done():
+            self._cleanup_task.cancel()
+            try:
+                await self._cleanup_task
+            except asyncio.CancelledError:
+                pass
+        
+        # Close connection properly
+        if self.connection and not self.connection.is_closed:
+            try:
+                await self.connection.close()
+            except Exception as e:
+                logger.warning(f"Error closing RabbitMQ connection: {e}")
+        
         logger.info("Queue processor stopped")
+    
+    def __del__(self):
+        """Cleanup when object is destroyed."""
+        if hasattr(self, 'connection') and self.connection and not self.connection.is_closed:
+            # Schedule cleanup in the event loop if it exists
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.create_task(self._async_cleanup())
+            except RuntimeError:
+                # No event loop, connection will be cleaned up by garbage collector
+                pass
+    
+    async def _async_cleanup(self):
+        """Async cleanup method."""
+        if self.connection and not self.connection.is_closed:
+            try:
+                await self.connection.close()
+            except Exception:
+                pass
     
     async def _process_ai_request(self, message: aio_pika.IncomingMessage):
         """Process AI processing request from queue."""
         async with message.process():
+            body = None
             try:
-                # Parse message body
-                body = json.loads(message.body.decode())
+                # Parse message body with better error handling
+                try:
+                    body = json.loads(message.body.decode())
+                except json.JSONDecodeError as e:
+                    logger.error(f"Failed to parse JSON message: {e}")
+                    return
+                except UnicodeDecodeError as e:
+                    logger.error(f"Failed to decode message body: {e}")
+                    return
+                
+                # Validate required fields
+                required_fields = [
+                    "user_id", "phone_number", "original_message", 
+                    "normalized_message", "detected_language", "provider",
+                    "provider_data", "classification_result", "timestamp"
+                ]
+                
+                missing_fields = [field for field in required_fields if field not in body]
+                if missing_fields:
+                    logger.error(f"Missing required fields in message: {missing_fields}")
+                    return
+                
+                # Convert timestamp string back to datetime
+                if isinstance(body.get("timestamp"), str):
+                    try:
+                        body["timestamp"] = datetime.fromisoformat(body["timestamp"])
+                    except ValueError:
+                        logger.error(f"Invalid timestamp format: {body.get('timestamp')}")
+                        return
+                
                 request = AIProcessingRequest(**body)
                 
                 logger.info(f"Processing AI request for {request.phone_number}")
+                
+                # Update test task status if in test mode
+                task_id = body.get("task_id")
+                if task_id and request.provider_data.get("is_test_mode", False):
+                    from ..services.admin_service import test_task_service
+                    await test_task_service.update_task_processing(task_id)
                 
                 # Check for interruption and cancel previous request if needed
                 if request.is_interruption:
@@ -151,6 +221,11 @@ class QueueProcessor:
                         cost_limit_msg = "Kikomo cha gharama ya leo kimefikia. Jaribu tena kesho."
                     
                     await self._send_free_sms_response(request.phone_number, cost_limit_msg, request.provider)
+                    
+                    # Update test task with error if in test mode
+                    if task_id and request.provider_data.get("is_test_mode", False):
+                        await test_task_service.update_task_error(task_id, "Daily cost limit reached")
+                    
                     self._clear_active_request(request.phone_number)
                     return
                 
@@ -207,6 +282,17 @@ class QueueProcessor:
                     request.detected_language
                 )
                 
+                # Update test task with completion if in test mode
+                if task_id and request.provider_data.get("is_test_mode", False):
+                    processing_duration = (datetime.now(timezone.utc) - request.timestamp).total_seconds()
+                    await test_task_service.update_task_completed(
+                        task_id,
+                        formatted_response,
+                        ai_response.provider,
+                        ai_response.cost or estimated_cost,
+                        processing_duration
+                    )
+                
                 # Clear conversation context
                 message_classifier.clear_conversation_context(request.phone_number)
                 self._clear_active_request(request.phone_number)
@@ -216,18 +302,23 @@ class QueueProcessor:
             except Exception as e:
                 log_error(e, {
                     "operation": "process_ai_request",
-                    "phone_number": body.get("phone_number") if 'body' in locals() else "unknown"
+                    "phone_number": body.get("phone_number") if body else "unknown"
                 })
+                
+                # Update test task with error if in test mode
+                task_id = body.get("task_id") if body else None
+                if task_id and body and body.get("provider_data", {}).get("is_test_mode", False):
+                    from ..services.admin_service import test_task_service
+                    await test_task_service.update_task_error(task_id, str(e))
                 
                 # Send error response (FREE - system feedback)
                 error_msg = "Sorry, something went wrong. Please try again."
                 try:
-                    phone = body.get("phone_number") if 'body' in locals() else None
+                    phone = body.get("phone_number") if body else None
                     if phone:
                         await self._send_free_sms_response(phone, error_msg, body.get("provider", "unknown"))
-                        self._clear_active_request(phone)
                 except:
-                    pass
+                    pass  # Don't fail if error SMS fails
     
     async def _handle_interruption(self, request: AIProcessingRequest):
         """Handle message interruption by canceling previous request."""
@@ -420,18 +511,48 @@ class QueueProcessor:
     async def enqueue_ai_request(self, request: AIProcessingRequest):
         """Enqueue an AI processing request."""
         try:
+            # Log test task if in test mode
+            task_id = None
+            if request.provider_data.get("is_test_mode", False):
+                from ..services.admin_service import test_task_service
+                task_id = await test_task_service.log_task_queued(request)
+                logger.info(f"Test task logged with ID: {task_id}")
+            
+            # Serialize request
+            request_data = {
+                "user_id": request.user_id,
+                "phone_number": request.phone_number,
+                "original_message": request.original_message,
+                "normalized_message": request.normalized_message,
+                "detected_language": request.detected_language,
+                "provider": request.provider,
+                "provider_data": request.provider_data,
+                "classification_result": request.classification_result,
+                "timestamp": request.timestamp.isoformat(),
+                "is_interruption": request.is_interruption,
+                "previous_context": request.previous_context,
+                "task_id": task_id  # Include task_id for test mode tracking
+            }
+            
+            # Create message
+            message = aio_pika.Message(
+                body=json.dumps(request_data).encode(),
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+            )
+            
+            # Send to queue
             await self.channel.default_exchange.publish(
-                aio_pika.Message(
-                    body=json.dumps(request.__dict__, default=str).encode(),
-                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT
-                ),
+                message,
                 routing_key="ai.processing"
             )
             
             logger.info(f"AI request enqueued for {request.phone_number}")
             
         except Exception as e:
-            log_error(e, {"operation": "enqueue_ai_request", "phone_number": request.phone_number})
+            log_error(e, {
+                "operation": "enqueue_ai_request",
+                "phone_number": request.phone_number
+            })
             raise
 
 

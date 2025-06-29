@@ -214,11 +214,11 @@ class CostTracker:
         daily_usage = await self.get_user_usage(user_id, 'daily')
         monthly_usage = await self.get_user_usage(user_id, 'monthly')
         # Enforce limits
-        if (daily_usage + estimated_cost) > limit.daily_limit:
-            logger.warning(f"User {user_id} exceeded daily limit: {daily_usage + estimated_cost} > {limit.daily_limit}")
+        if (daily_usage + estimated_cost) > limit.daily_limit_usd:
+            logger.warning(f"User {user_id} exceeded daily limit: {daily_usage + estimated_cost} > {limit.daily_limit_usd}")
             return False
-        if (monthly_usage + estimated_cost) > limit.monthly_limit:
-            logger.warning(f"User {user_id} exceeded monthly limit: {monthly_usage + estimated_cost} > {limit.monthly_limit}")
+        if (monthly_usage + estimated_cost) > limit.monthly_limit_usd:
+            logger.warning(f"User {user_id} exceeded monthly limit: {monthly_usage + estimated_cost} > {limit.monthly_limit_usd}")
             return False
         return True
     
@@ -336,21 +336,21 @@ class CostTracker:
         monthly_usage = await self.get_user_usage(user_id, 'monthly')
         
         # Calculate remaining limits
-        daily_remaining = max(0, user_limit.daily_limit - daily_usage)
-        monthly_remaining = max(0, user_limit.monthly_limit - monthly_usage)
+        daily_remaining = max(0, user_limit.daily_limit_usd - daily_usage)
+        monthly_remaining = max(0, user_limit.monthly_limit_usd - monthly_usage)
         
         # Check if within limits
-        within_daily = (daily_usage + estimated_cost) <= user_limit.daily_limit
-        within_monthly = (monthly_usage + estimated_cost) <= user_limit.monthly_limit
+        within_daily = (daily_usage + estimated_cost) <= user_limit.daily_limit_usd
+        within_monthly = (monthly_usage + estimated_cost) <= user_limit.monthly_limit_usd
         within_limits = within_daily and within_monthly and user_limit.is_active
         
         return {
             "within_limits": within_limits,
             "daily_usage": daily_usage,
-            "daily_limit": user_limit.daily_limit,
+            "daily_limit": user_limit.daily_limit_usd,
             "daily_remaining": daily_remaining,
             "monthly_usage": monthly_usage,
-            "monthly_limit": user_limit.monthly_limit,
+            "monthly_limit": user_limit.monthly_limit_usd,
             "monthly_remaining": monthly_remaining,
             "estimated_cost": estimated_cost,
             "limit_active": user_limit.is_active
@@ -707,8 +707,8 @@ class CostTracker:
         monthly_usage = await self.get_user_usage(user_id, 'monthly')
         
         # Calculate percentages
-        daily_percentage = (daily_usage / user_limit.daily_limit * 100) if user_limit.daily_limit > 0 else 0
-        monthly_percentage = (monthly_usage / user_limit.monthly_limit * 100) if user_limit.monthly_limit > 0 else 0
+        daily_percentage = (daily_usage / user_limit.daily_limit_usd * 100) if user_limit.daily_limit_usd > 0 else 0
+        monthly_percentage = (monthly_usage / user_limit.monthly_limit_usd * 100) if user_limit.monthly_limit_usd > 0 else 0
         
         # Get recent cost history for projections
         recent_history = await self.get_user_cost_history(user_id, period_days=7)
@@ -719,20 +719,20 @@ class CostTracker:
         days_remaining_in_month = days_remaining_in_month.days
         
         projected_monthly_cost = monthly_usage + (avg_daily_cost * days_remaining_in_month)
-        projected_monthly_percentage = (projected_monthly_cost / user_limit.monthly_limit * 100) if user_limit.monthly_limit > 0 else 0
+        projected_monthly_percentage = (projected_monthly_cost / user_limit.monthly_limit_usd * 100) if user_limit.monthly_limit_usd > 0 else 0
         
         return {
             "user_id": user_id,
             "limits": {
-                "daily_limit": user_limit.daily_limit,
-                "monthly_limit": user_limit.monthly_limit,
+                "daily_limit": user_limit.daily_limit_usd,
+                "monthly_limit": user_limit.monthly_limit_usd,
                 "is_active": user_limit.is_active
             },
             "current_usage": {
                 "daily_usage": daily_usage,
                 "monthly_usage": monthly_usage,
-                "daily_remaining": max(0, user_limit.daily_limit - daily_usage),
-                "monthly_remaining": max(0, user_limit.monthly_limit - monthly_usage)
+                "daily_remaining": max(0, user_limit.daily_limit_usd - daily_usage),
+                "monthly_remaining": max(0, user_limit.monthly_limit_usd - monthly_usage)
             },
             "percentages": {
                 "daily_percentage": min(100, daily_percentage),
@@ -745,9 +745,9 @@ class CostTracker:
                 "days_remaining_in_month": days_remaining_in_month
             },
             "status": {
-                "daily_limit_exceeded": daily_usage > user_limit.daily_limit,
-                "monthly_limit_exceeded": monthly_usage > user_limit.monthly_limit,
-                "projected_limit_exceeded": projected_monthly_cost > user_limit.monthly_limit,
+                "daily_limit_exceeded": daily_usage > user_limit.daily_limit_usd,
+                "monthly_limit_exceeded": monthly_usage > user_limit.monthly_limit_usd,
+                "projected_limit_exceeded": projected_monthly_cost > user_limit.monthly_limit_usd,
                 "limit_active": user_limit.is_active
             }
         }

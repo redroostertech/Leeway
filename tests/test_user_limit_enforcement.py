@@ -4,8 +4,8 @@ from app.services.cost_tracker import CostTracker, CostType
 async def main():
     user_id = 'limit_test_user'
     cost_tracker = CostTracker()
-    # Set a very low daily and monthly limit
-    await cost_tracker.set_user_limit(user_id, daily_limit=0.20, monthly_limit=0.50, is_active=True)
+    # Set up user with low limits
+    await cost_tracker.set_user_limit(user_id, daily_credits=20, monthly_credits=50, is_active=True)
     print('User limit set.')
 
     # Simulate cost events

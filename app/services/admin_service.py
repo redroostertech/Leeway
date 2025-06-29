@@ -7,7 +7,7 @@ import secrets
 import bcrypt
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, List
 from fastapi import HTTPException, Request
 import jwt
@@ -16,7 +16,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from ..core.config import settings
 from ..core.logging import logger
 from ..models.admin import (
-    AdminUser, AdminSession, AdminRole, AdminStats, AdminActivityLog
+    AdminUser, AdminSession, AdminRole, AdminStats, AdminActivityLog, TestAITask
 )
 from ..services.memory_manager import memory_manager
 
@@ -273,5 +273,148 @@ class AdminService:
             logger.info(f"Cleaned up {len(expired_tokens)} expired admin sessions")
 
 
+class TestTaskService:
+    """Service for managing test AI processing tasks."""
+    
+    def __init__(self):
+        self.mongo_client = None
+        self.db = None
+        self.test_tasks_collection = None
+    
+    async def initialize(self):
+        """Initialize MongoDB connection for test tasks."""
+        try:
+            self.mongo_client = AsyncIOMotorClient(settings.database.mongodb_url)
+            self.db = self.mongo_client.sms_ai_service
+            self.test_tasks_collection = self.db.test_ai_tasks
+            logger.info("Test task service initialized")
+        except Exception as e:
+            logger.error(f"Error initializing test task service: {e}")
+            raise
+    
+    async def log_task_queued(self, ai_request) -> str:
+        """Log a new AI processing task as queued."""
+        try:
+            task_id = f"task_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+            
+            test_task = TestAITask(
+                task_id=task_id,
+                phone_number=ai_request.phone_number,
+                original_message=ai_request.original_message,
+                normalized_message=ai_request.normalized_message,
+                detected_language=ai_request.detected_language,
+                provider=ai_request.provider,
+                classification_result=ai_request.classification_result,
+                status="queued",
+                user_id=ai_request.user_id,
+                is_interruption=ai_request.is_interruption,
+                previous_context=ai_request.previous_context
+            )
+            
+            await self.test_tasks_collection.insert_one(test_task.dict(by_alias=True))
+            logger.info(f"Test task logged as queued: {task_id}")
+            return task_id
+            
+        except Exception as e:
+            logger.error(f"Error logging task queued: {e}")
+            return None
+    
+    async def update_task_processing(self, task_id: str):
+        """Update task status to processing."""
+        try:
+            started_at = datetime.now(timezone.utc)
+            await self.test_tasks_collection.update_one(
+                {"task_id": task_id},
+                {
+                    "$set": {
+                        "status": "processing",
+                        "started_at": started_at
+                    }
+                }
+            )
+            logger.info(f"Test task updated to processing: {task_id}")
+        except Exception as e:
+            logger.error(f"Error updating task processing: {e}")
+    
+    async def update_task_completed(self, task_id: str, ai_response: str, ai_provider: str, 
+                                  cost_credits: float, processing_duration: float):
+        """Update task status to completed with results."""
+        try:
+            completed_at = datetime.now(timezone.utc)
+            await self.test_tasks_collection.update_one(
+                {"task_id": task_id},
+                {
+                    "$set": {
+                        "status": "completed",
+                        "completed_at": completed_at,
+                        "ai_response": ai_response,
+                        "ai_provider": ai_provider,
+                        "cost_credits": cost_credits,
+                        "processing_duration": processing_duration
+                    }
+                }
+            )
+            logger.info(f"Test task completed: {task_id}")
+        except Exception as e:
+            logger.error(f"Error updating task completed: {e}")
+    
+    async def update_task_error(self, task_id: str, error_message: str):
+        """Update task status to error."""
+        try:
+            completed_at = datetime.now(timezone.utc)
+            await self.test_tasks_collection.update_one(
+                {"task_id": task_id},
+                {
+                    "$set": {
+                        "status": "error",
+                        "completed_at": completed_at,
+                        "error_message": error_message
+                    }
+                }
+            )
+            logger.info(f"Test task error: {task_id}")
+        except Exception as e:
+            logger.error(f"Error updating task error: {e}")
+    
+    async def get_test_tasks(self, phone_number: str = None, limit: int = 50) -> List[Dict]:
+        """Get test tasks, optionally filtered by phone number."""
+        try:
+            filter_query = {}
+            if phone_number:
+                filter_query["phone_number"] = phone_number
+            
+            cursor = self.test_tasks_collection.find(filter_query).sort("created_at", -1).limit(limit)
+            tasks = await cursor.to_list(length=limit)
+            
+            # Convert ObjectId to string for JSON serialization
+            for task in tasks:
+                if "_id" in task:
+                    task["_id"] = str(task["_id"])
+            
+            return tasks
+            
+        except Exception as e:
+            logger.error(f"Error getting test tasks: {e}")
+            return []
+    
+    async def clear_test_tasks(self, phone_number: str = None):
+        """Clear test tasks, optionally filtered by phone number."""
+        try:
+            filter_query = {}
+            if phone_number:
+                filter_query["phone_number"] = phone_number
+            
+            result = await self.test_tasks_collection.delete_many(filter_query)
+            logger.info(f"Cleared {result.deleted_count} test tasks")
+            return result.deleted_count
+            
+        except Exception as e:
+            logger.error(f"Error clearing test tasks: {e}")
+            return 0
+
+
 # Global admin service instance
-admin_service = AdminService() 
+admin_service = AdminService()
+
+# Create global instance
+test_task_service = TestTaskService() 
