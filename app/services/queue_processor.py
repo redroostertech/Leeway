@@ -242,12 +242,10 @@ class QueueProcessor:
                 timeout_task.cancel()
                 
                 if ai_response.error:
-                    # Fallback response (FREE - system feedback)
-                    fallback_msg = "Sorry, I'm experiencing technical difficulties. Please try again later."
-                    if request.detected_language == "sw":
-                        fallback_msg = "Samahani, nina shida za kiufundi. Tafadhali jaribu tena baadaye."
+                    # Improved error handling with user-friendly messages
+                    error_msg = self._get_user_friendly_error_message(ai_response.error, request.detected_language)
                     
-                    ai_response.content = fallback_msg
+                    ai_response.content = error_msg
                     ai_response.error = None  # Clear the error
                 
                 # Format response for SMS
@@ -350,14 +348,18 @@ class QueueProcessor:
                     from ..services.admin_service import test_task_service
                     await test_task_service.update_task_error(task_id, str(e))
                 
-                # Send error response (FREE - system feedback)
-                error_msg = "Sorry, something went wrong. Please try again."
-                try:
-                    phone = body.get("phone_number") if body else None
-                    if phone:
+                # Send improved error response (FREE - system feedback)
+                phone = body.get("phone_number") if body else None
+                language = body.get("detected_language", "en") if body else "en"
+                
+                if phone:
+                    error_msg = self._get_user_friendly_error_message(str(e), language)
+                    try:
                         await self._send_free_sms_response(phone, error_msg, body.get("provider", "unknown"), body.get("provider_data", {}).get("is_test_mode", False))
-                except:
-                    pass  # Don't fail if error SMS fails
+                        logger.info(f"📱 [ERROR] Sent error message to {phone}: {error_msg}")
+                    except Exception as sms_error:
+                        logger.error(f"❌ [ERROR] Failed to send error SMS to {phone}: {sms_error}")
+                        # Don't fail if error SMS fails
     
     async def _handle_interruption(self, request: AIProcessingRequest):
         """Handle message interruption by canceling previous request."""
@@ -719,6 +721,52 @@ class QueueProcessor:
             # Task was canceled, no need to send message
             logger.info(f"❌ [TIMEOUT] Timeout task canceled for {request.phone_number} (processing completed)")
             pass
+
+    def _get_user_friendly_error_message(self, error: str, language: str) -> str:
+        """Get a user-friendly error message based on the error type."""
+        error_lower = error.lower()
+        
+        # Check for timeout errors
+        if "timeout" in error_lower or "timed out" in error_lower:
+            if language == "sw":
+                return "Samahani, ilichukua muda mrefu sana. Tafadhali jaribu tena."
+            else:
+                return "Sorry, that took too long. Please try again."
+        
+        # Check for API errors
+        elif "api" in error_lower or "provider" in error_lower:
+            if language == "sw":
+                return "Samahani, kuna shida ya kiufundi. Tafadhali jaribu tena baadaye."
+            else:
+                return "Sorry, there's a technical issue. Please try again later."
+        
+        # Check for rate limit errors
+        elif "rate limit" in error_lower or "too many requests" in error_lower:
+            if language == "sw":
+                return "Samahani, unaomba sana. Tafadhali subiri kidogo kisha jaribu tena."
+            else:
+                return "Sorry, too many requests. Please wait a moment and try again."
+        
+        # Check for authentication errors
+        elif "auth" in error_lower or "key" in error_lower or "unauthorized" in error_lower:
+            if language == "sw":
+                return "Samahani, kuna shida ya usalama. Tafadhali jaribu tena baadaye."
+            else:
+                return "Sorry, there's a security issue. Please try again later."
+        
+        # Check for network errors
+        elif "network" in error_lower or "connection" in error_lower or "unreachable" in error_lower:
+            if language == "sw":
+                return "Samahani, kuna shida ya mtandao. Tafadhali jaribu tena."
+            else:
+                return "Sorry, there's a network issue. Please try again."
+        
+        # Default error message
+        else:
+            if language == "sw":
+                return "Samahani, kuna shida. Tafadhali jaribu tena."
+            else:
+                return "Sorry, something went wrong. Please try again."
 
 
 # Global queue processor instance

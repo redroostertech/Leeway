@@ -312,7 +312,7 @@ class AIRouter:
             model="",
             cost=0.0,
             tokens_used=0,
-            error="All AI providers are currently experiencing issues. Please try again later."
+            error="All AI providers are currently experiencing issues. Please try again in a few moments."
         )
     
     def get_available_providers(self) -> List[str]:

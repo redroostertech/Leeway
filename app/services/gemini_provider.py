@@ -18,6 +18,7 @@ class GeminiFlashProvider(BaseAIProvider):
             raise ValueError("Gemini API key not configured")
         genai.configure(api_key=settings.ai_provider.gemini_api_key)
         self.model = genai.GenerativeModel('gemini-1.5-flash')
+        self.timeout = 25.0  # 25 second timeout for Gemini (faster than others)
 
     async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
         """Make Gemini API call with structured output (JSON schema mode)."""
@@ -49,30 +50,36 @@ class GeminiFlashProvider(BaseAIProvider):
             loop = asyncio.get_event_loop()
             
             if is_structured and schema:
-                # Use structured generation for JSON output
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: self.model.generate_content(
-                        full_prompt,
-                        generation_config=genai.types.GenerationConfig(
-                            temperature=0.1,
-                            max_output_tokens=500,  # More tokens for JSON
-                            top_p=0.8
+                # Use structured generation for JSON output with timeout
+                response = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: self.model.generate_content(
+                            full_prompt,
+                            generation_config=genai.types.GenerationConfig(
+                                temperature=0.1,
+                                max_output_tokens=500,  # More tokens for JSON
+                                top_p=0.8
+                            )
                         )
-                    )
+                    ),
+                    timeout=self.timeout
                 )
             else:
-                # Regular generation for SMS responses
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: self.model.generate_content(
-                        full_prompt,
-                        generation_config=genai.types.GenerationConfig(
-                            temperature=0.1,
-                            max_output_tokens=150,
-                            top_p=0.8
+                # Regular generation for SMS responses with timeout
+                response = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: self.model.generate_content(
+                            full_prompt,
+                            generation_config=genai.types.GenerationConfig(
+                                temperature=0.1,
+                                max_output_tokens=150,
+                                top_p=0.8
+                            )
                         )
-                    )
+                    ),
+                    timeout=self.timeout
                 )
             
             if not response.text:
@@ -103,6 +110,11 @@ class GeminiFlashProvider(BaseAIProvider):
                     "fallback_used": False
                 }
             }
+        except asyncio.TimeoutError:
+            latency_ms = (time.time() - start_time) * 1000
+            logger.error(f"❌ [GEMINI] Request timed out after {self.timeout}s")
+            raise Exception(f"Gemini request timed out after {self.timeout} seconds")
         except Exception as e:
             latency_ms = (time.time() - start_time) * 1000
+            logger.error(f"❌ [GEMINI] API error: {str(e)}")
             raise Exception(f"Gemini API error: {str(e)}") 

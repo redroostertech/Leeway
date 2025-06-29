@@ -17,6 +17,7 @@ class ClaudeSonnetProvider(BaseAIProvider):
         if not settings.ai_provider.claude_api_key:
             raise ValueError("Claude API key not configured")
         self.client = AsyncAnthropic(api_key=settings.ai_provider.claude_api_key)
+        self.timeout = 30.0  # 30 second timeout for Claude
 
     async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
         """Make Claude API call with web search for real-time information."""
@@ -26,17 +27,20 @@ class ClaudeSonnetProvider(BaseAIProvider):
         system_prompt = generate_system_prompt(query, context)
         
         try:
-            # Use Claude 3.5 Sonnet with web search
-            response = await self.client.messages.create(
-                model="claude-3-5-sonnet-20241022",
-                max_tokens=500,  # Increased for more detailed responses
-                temperature=0.1,
-                system=system_prompt,
-                messages=[
-                    {"role": "user", "content": query}
-                ],
-                # Enable web search for real-time information
-                tools=[{"type": "web_search"}]
+            # Use asyncio.wait_for to add timeout
+            response = await asyncio.wait_for(
+                self.client.messages.create(
+                    model="claude-3-5-sonnet-20241022",
+                    max_tokens=500,  # Increased for more detailed responses
+                    temperature=0.1,
+                    system=system_prompt,
+                    messages=[
+                        {"role": "user", "content": query}
+                    ],
+                    # Enable web search for real-time information
+                    tools=[{"type": "web_search"}]
+                ),
+                timeout=self.timeout
             )
             
             if not response.content or not response.content[0].text:
@@ -69,6 +73,11 @@ class ClaudeSonnetProvider(BaseAIProvider):
                     "web_search_used": True
                 }
             }
+        except asyncio.TimeoutError:
+            latency_ms = (time.time() - start_time) * 1000
+            logger.error(f"❌ [CLAUDE] Request timed out after {self.timeout}s")
+            raise Exception(f"Claude request timed out after {self.timeout} seconds")
         except Exception as e:
             latency_ms = (time.time() - start_time) * 1000
+            logger.error(f"❌ [CLAUDE] API error: {str(e)}")
             raise Exception(f"Claude Sonnet API error: {str(e)}") 

@@ -17,6 +17,7 @@ class GPT4oProvider(BaseAIProvider):
         if not settings.ai_provider.openai_api_key:
             raise ValueError("OpenAI API key not configured")
         self.client = AsyncOpenAI(api_key=settings.ai_provider.openai_api_key)
+        self.timeout = 30.0  # 30 second timeout for GPT-4o
 
     async def _make_api_call(self, query: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
         """Make GPT-4o API call with web search for real-time information."""
@@ -26,17 +27,20 @@ class GPT4oProvider(BaseAIProvider):
         system_prompt = generate_system_prompt(query, context)
         
         try:
-            # Use GPT-4o with web search
-            response = await self.client.chat.completions.create(
-                model="gpt-4o",
-                max_tokens=500,  # Increased for more detailed responses
-                temperature=0.1,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": query}
-                ],
-                # Enable web search for real-time information
-                tools=[{"type": "web_search"}]
+            # Use asyncio.wait_for to add timeout
+            response = await asyncio.wait_for(
+                self.client.chat.completions.create(
+                    model="gpt-4o",
+                    max_tokens=500,  # Increased for more detailed responses
+                    temperature=0.1,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": query}
+                    ],
+                    # Enable web search for real-time information
+                    tools=[{"type": "web_search"}]
+                ),
+                timeout=self.timeout
             )
             
             if not response.choices or not response.choices[0].message.content:
@@ -69,6 +73,11 @@ class GPT4oProvider(BaseAIProvider):
                     "web_search_used": True
                 }
             }
+        except asyncio.TimeoutError:
+            latency_ms = (time.time() - start_time) * 1000
+            logger.error(f"❌ [GPT-4O] Request timed out after {self.timeout}s")
+            raise Exception(f"GPT-4o request timed out after {self.timeout} seconds")
         except Exception as e:
             latency_ms = (time.time() - start_time) * 1000
+            logger.error(f"❌ [GPT-4O] API error: {str(e)}")
             raise Exception(f"GPT-4o API error: {str(e)}") 
