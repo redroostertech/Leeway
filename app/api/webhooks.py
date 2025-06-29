@@ -769,7 +769,9 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                 previous_context=classification_result.previous_context
             )
             
+            logger.info(f"🚀 [WEBHOOK] About to enqueue AI request for {phone_number}")
             await queue_processor.enqueue_ai_request(ai_request)
+            logger.info(f"✅ [WEBHOOK] AI request enqueued for {phone_number}")
             
             return "SMS received successfully"
             
@@ -808,7 +810,9 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                 previous_context=classification_result.previous_context
             )
             
+            logger.info(f"🚀 [WEBHOOK] About to enqueue AI request for {phone_number}")
             await queue_processor.enqueue_ai_request(ai_request)
+            logger.info(f"✅ [WEBHOOK] AI request enqueued for {phone_number}")
             
             return "SMS received successfully"
             

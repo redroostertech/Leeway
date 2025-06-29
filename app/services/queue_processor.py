@@ -195,6 +195,11 @@ class QueueProcessor:
                     "message": request.original_message
                 }
                 
+                # Start timeout task for "working on it" message
+                timeout_task = asyncio.create_task(
+                    self._send_working_message_if_needed(request, 2.5)  # 2.5 seconds timeout
+                )
+                
                 # Estimate credits needed for the query
                 credit_calc = await credit_calculator.calculate_credits_needed(
                     text=request.normalized_message,
@@ -205,6 +210,9 @@ class QueueProcessor:
                 
                 # Check if user can afford the query
                 if not await cost_tracker.can_user_afford_credits(request.user_id, credits_needed):
+                    # Cancel timeout task
+                    timeout_task.cancel()
+                    
                     # Calculate next reload time (next day at midnight UTC)
                     now = datetime.now(timezone.utc)
                     tomorrow = now + timedelta(days=1)
@@ -229,6 +237,9 @@ class QueueProcessor:
                     phone_number=request.phone_number,
                     context=ai_context
                 )
+                
+                # Cancel timeout task since processing is complete
+                timeout_task.cancel()
                 
                 if ai_response.error:
                     # Fallback response (FREE - system feedback)
@@ -596,6 +607,7 @@ class QueueProcessor:
             logger.info(f"AI request enqueued for {request.phone_number}")
             
         except Exception as e:
+            logger.error(f"Failed to enqueue AI request for {request.phone_number}: {e}")
             log_error(e, {
                 "operation": "enqueue_ai_request",
                 "phone_number": request.phone_number
@@ -680,6 +692,33 @@ class QueueProcessor:
         except Exception as e:
             logger.error(f"Failed to store AI query with metadata: {e}")
             # Don't fail the main process if storage fails
+
+    async def _send_working_message_if_needed(self, request: AIProcessingRequest, timeout: float):
+        """Send a "Just a few moments. I'm working on this." message if AI processing is still ongoing."""
+        try:
+            logger.info(f"⏰ [TIMEOUT] Starting timeout task for {request.phone_number} (timeout: {timeout}s)")
+            await asyncio.sleep(timeout)
+            
+            logger.info(f"⏰ [TIMEOUT] Timeout reached for {request.phone_number}, sending working message")
+            
+            # Send working message (FREE - system feedback)
+            working_msg = "Just a few moments. I'm working on this."
+            if request.detected_language == "sw":
+                working_msg = "Samahani, ninafanya kazi..."
+            
+            await self._send_free_sms_response(
+                request.phone_number,
+                working_msg,
+                request.provider,
+                request.provider_data.get("is_test_mode", False)
+            )
+            
+            logger.info(f"✅ [TIMEOUT] Working message sent to {request.phone_number}")
+            
+        except asyncio.CancelledError:
+            # Task was canceled, no need to send message
+            logger.info(f"❌ [TIMEOUT] Timeout task canceled for {request.phone_number} (processing completed)")
+            pass
 
 
 # Global queue processor instance
