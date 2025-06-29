@@ -73,7 +73,94 @@ kill_port() {
     local port=$1
     print_info "Checking port $port..."
     
+    # Check if this is a database service port that should be managed by Docker
+    local is_db_service_port=false
+    local db_service_ports=(27017 6379 8001 5672 15672)
+    for db_port in "${db_service_ports[@]}"; do
+        if [ "$port" = "$db_port" ]; then
+            is_db_service_port=true
+            break
+        fi
+    done
+    
+    # Special handling for application ports - force kill everything
+    local is_app_port=false
+    local app_ports=(1738 1739)
+    for app_port in "${app_ports[@]}"; do
+        if [ "$port" = "$app_port" ]; then
+            is_app_port=true
+            break
+        fi
+    done
+    
     if check_port $port; then
+        if [ "$is_db_service_port" = true ]; then
+            print_info "Port $port is a database service port. Checking if it's a Docker container..."
+            
+            # Check if it's a Docker container process
+            local container_info=$(docker ps --format "table {{.Names}}\t{{.Ports}}" 2>/dev/null | grep ":$port->" || true)
+            if [ -n "$container_info" ]; then
+                print_success "Port $port is being used by Docker container (expected for database services)"
+                print_info "Container info: $container_info"
+                return 0
+            fi
+        fi
+        
+        if [ "$is_app_port" = true ]; then
+            print_warning "Port $port is an application port. Force killing ALL processes..."
+            
+            # Get all process IDs using the port (including CLOSED sockets)
+            local all_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
+            local listen_pids=$(lsof -Pi :$port -sTCP:LISTEN -t 2>/dev/null || true)
+            local closed_pids=$(lsof -i :$port | grep CLOSED | awk '{print $2}' 2>/dev/null | sort -u || true)
+            
+            # Combine all PIDs including those with CLOSED sockets
+            local all_combined_pids=$(echo -e "$all_pids\n$listen_pids\n$closed_pids" | grep -v '^$' | sort -u | tr '\n' ' ')
+            
+            if [ -n "$all_combined_pids" ]; then
+                print_info "Found processes using application port $port (including CLOSED sockets): $all_combined_pids"
+                
+                # Show detailed socket information for debugging
+                local socket_info=$(lsof -i :$port 2>/dev/null || true)
+                if [ -n "$socket_info" ]; then
+                    print_info "Socket details:"
+                    echo "$socket_info" | while IFS= read -r line; do
+                        print_info "   $line"
+                    done
+                fi
+                
+                # Force kill immediately for application ports
+                print_status "Force killing ALL processes on application port $port (SIGKILL)..."
+                for pid in $all_combined_pids; do
+                    if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
+                        if kill -KILL $pid 2>/dev/null; then
+                            print_info "   Force killed process $pid"
+                        fi
+                    fi
+                done
+                sleep 2
+                
+                # Final comprehensive check including CLOSED sockets
+                local remaining_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
+                if [ -n "$remaining_pids" ]; then
+                    print_warning "Port $port still has processes after force kill. Attempting additional cleanup..."
+                    for pid in $remaining_pids; do
+                        if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
+                            kill -KILL $pid 2>/dev/null || true
+                            print_info "   Additional force kill: $pid"
+                        fi
+                    done
+                    sleep 1
+                else
+                    print_success "Port $port is now free after force kill"
+                    return 0
+                fi
+            else
+                print_success "No processes found using application port $port"
+                return 0
+            fi
+        fi
+        
         print_warning "Port $port is in use. Finding and terminating processes..."
         
         # Get all process IDs using the port
@@ -83,33 +170,64 @@ kill_port() {
         if [ -n "$all_pids" ] || [ -n "$listen_pids" ]; then
             # Combine both sets of PIDs
             local combined_pids=$(echo -e "$all_pids\n$listen_pids" | sort -u | tr '\n' ' ')
-            print_info "Found processes using port $port: $combined_pids"
             
-            # Try graceful termination first
-            print_status "Attempting graceful shutdown (SIGTERM)..."
+            # Filter out Docker processes to prevent Docker Desktop from closing
+            local safe_pids=""
             for pid in $combined_pids; do
-                if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
-                    if kill -TERM $pid 2>/dev/null; then
-                        print_info "   Sent SIGTERM to process $pid"
+                if [ -n "$pid" ]; then
+                    local process_info=$(ps -p $pid -o comm= 2>/dev/null || true)
+                    # Skip Docker-related processes
+                    if [[ "$process_info" == *"docker"* ]] || [[ "$process_info" == *"Docker"* ]] || [[ "$process_info" == *"com.docker"* ]]; then
+                        print_info "   Skipping Docker process $pid ($process_info) to prevent Docker Desktop from closing"
+                    else
+                        safe_pids="$safe_pids $pid"
                     fi
                 fi
             done
             
-            # Wait a moment for graceful shutdown
-            sleep 3
-            
-            # Check if processes are still running and force kill if necessary
-            local remaining_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
-            if [ -n "$remaining_pids" ]; then
-                print_warning "Some processes still running. Force killing (SIGKILL)..."
-                for pid in $remaining_pids; do
+            if [ -n "$safe_pids" ]; then
+                print_info "Found non-Docker processes using port $port: $safe_pids"
+                
+                # Try graceful termination first
+                print_status "Attempting graceful shutdown (SIGTERM)..."
+                for pid in $safe_pids; do
                     if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
-                        if kill -KILL $pid 2>/dev/null; then
-                            print_info "   Force killed process $pid"
+                        if kill -TERM $pid 2>/dev/null; then
+                            print_info "   Sent SIGTERM to process $pid"
                         fi
                     fi
                 done
-                sleep 2
+                
+                # Wait a moment for graceful shutdown
+                sleep 3
+                
+                # Check if non-Docker processes are still running and force kill if necessary
+                local remaining_safe_pids=""
+                local remaining_pids=$(lsof -i :$port -t 2>/dev/null | sort -u || true)
+                for pid in $remaining_pids; do
+                    if [ -n "$pid" ]; then
+                        local process_info=$(ps -p $pid -o comm= 2>/dev/null || true)
+                        # Only kill non-Docker processes
+                        if [[ "$process_info" != *"docker"* ]] && [[ "$process_info" != *"Docker"* ]] && [[ "$process_info" != *"com.docker"* ]]; then
+                            remaining_safe_pids="$remaining_safe_pids $pid"
+                        fi
+                    fi
+                done
+                
+                if [ -n "$remaining_safe_pids" ]; then
+                    print_warning "Some non-Docker processes still running. Force killing (SIGKILL)..."
+                    for pid in $remaining_safe_pids; do
+                        if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then
+                            if kill -KILL $pid 2>/dev/null; then
+                                print_info "   Force killed process $pid"
+                            fi
+                        fi
+                    done
+                    sleep 2
+                fi
+            else
+                print_success "Port $port is only being used by Docker processes (safe to leave running)"
+                return 0
             fi
             
             # Additional aggressive cleanup for the specific port
@@ -253,7 +371,8 @@ cleanup_sms_ports() {
     kill_port $PORT
     
     # Only check common APPLICATION ports, not database service ports
-    local app_ports=(1738 1739 8000 8001 8002)
+    # Removed 8001 from this list since it's a database service port managed by Docker
+    local app_ports=(1738 1739 8000 8002)
     
     for app_port in "${app_ports[@]}"; do
         # Skip if it's the same as our target port (already checked)
@@ -264,6 +383,7 @@ cleanup_sms_ports() {
     
     echo ""
     print_success "SMS AI Service application port cleanup completed. Ready to start on port $PORT"
+    print_info "Database service ports (27017, 6379, 8001, 5672, 15672) are managed by Docker and left running"
     echo ""
 }
 
@@ -273,6 +393,9 @@ cleanup_ports() {
     print_status "Cleaning up ALL ports used by SMS AI Service..."
     echo "====================================================="
     
+    print_warning "This will clean up ALL service ports, including database ports!"
+    print_info "Database service ports will be checked but Docker containers will be preserved"
+    
     # Define ALL ports used by the SMS AI Service and its dependencies
     # This includes the main app port, database ports, and ngrok dashboard
     local all_service_ports=(
@@ -281,7 +404,7 @@ cleanup_ports() {
         1738  # Default dev port
         1739  # QA/staging port
         
-        # Database and service ports
+        # Database and service ports (will be handled carefully)
         27017 # MongoDB
         6379  # Redis
         8001  # ChromaDB (mapped from container port 8000)
@@ -299,7 +422,7 @@ cleanup_ports() {
     # Remove duplicates and sort
     local unique_ports=($(printf "%s\n" "${all_service_ports[@]}" | sort -u))
     
-    print_info "Checking and cleaning up ${#unique_ports[@]} ports..."
+    print_info "Checking and cleaning up ${#unique_ports[@]} ports (Docker-safe)..."
     
     for port in "${unique_ports[@]}"; do
         # Skip empty or invalid ports
@@ -309,7 +432,8 @@ cleanup_ports() {
     done
     
     echo ""
-    print_success "Port cleanup completed. Ready to start on port $PORT"
+    print_success "Docker-safe port cleanup completed. Ready to start on port $PORT"
+    print_info "Docker containers were preserved during cleanup"
     echo ""
 }
 
@@ -925,6 +1049,54 @@ check_and_start_docker() {
     
     return 0
 }
+
+# Function to check if Docker is installed
+check_docker_installed() {
+    if ! command -v docker &> /dev/null; then
+        print_error "Docker is not installed. Please install Docker Desktop (macOS) or Docker Engine (Linux) first."
+        print_info "Run ./setup.sh to install dependencies, or visit https://www.docker.com/get-started/"
+        exit 1
+    fi
+}
+
+# Function to check if Docker is running
+check_docker_running() {
+    if ! docker info >/dev/null 2>&1; then
+        return 1
+    else
+        return 0
+    fi
+}
+
+# Function to start Docker Desktop on macOS and wait for it to be ready
+start_docker_desktop_macos() {
+    print_info "Attempting to start Docker Desktop..."
+    open -a Docker || true
+    print_info "Waiting for Docker Desktop to start..."
+    for i in {1..30}; do
+        if docker info >/dev/null 2>&1; then
+            print_success "Docker is now running!"
+            return 0
+        fi
+        echo "   Attempt $i/30: Waiting for Docker..."
+        sleep 2
+    done
+    print_error "Docker failed to start within 60 seconds. Please start Docker Desktop manually and try again."
+    return 1
+}
+
+# Main Docker check logic (runs before any service logic)
+check_docker_installed
+if ! check_docker_running; then
+    if [[ "$(uname -s)" == "Darwin"* ]]; then
+        start_docker_desktop_macos || exit 1
+    else
+        print_error "Docker is not running. Please start Docker and try again."
+        print_info "On macOS: Start Docker Desktop from Applications."
+        print_info "On Linux: sudo systemctl start docker"
+        exit 1
+    fi
+fi
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do

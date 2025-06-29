@@ -67,6 +67,27 @@ class SMSProcessor:
                 phone_number, message_content, provider, provider_data, classification_result
             )
             
+            # Store incoming test message in test provider for admin dashboard
+            if is_test_mode:
+                test_provider = sms_gateway.get_test_provider()
+                if test_provider:
+                    test_message = {
+                        "phone_number": phone_number,
+                        "message": message_content,
+                        "timestamp": datetime.now(timezone.utc),
+                        "provider": "africas_talking",
+                        "message_id": f"test_in_{datetime.now(timezone.utc).timestamp()}",
+                        "status": "received",
+                        "metadata": {"is_incoming": True, "message_id": message_id}
+                    }
+                    test_provider.sent_messages.append(test_message)
+                    
+                    # Keep only last 100 messages to prevent memory bloat
+                    if len(test_provider.sent_messages) > 100:
+                        test_provider.sent_messages = test_provider.sent_messages[-100:]
+                    
+                    logger.info(f"[TEST MODE] Incoming test message stored for admin dashboard: {phone_number}")
+            
             # Step 3: Handle based on classification result
             if classification_result.next_action in [NextAction.PROCESS_AI, NextAction.INTERRUPTION]:
                 # Send immediate "Thinking..." response (FREE - system feedback)
@@ -196,9 +217,28 @@ class SMSProcessor:
         """Send SMS for free (system feedback - no cost tracking)."""
         try:
             if is_test_mode:
-                # In test mode, just log the message instead of sending
+                # In test mode, store message in test provider for admin dashboard display
                 logger.info(f"[TEST MODE] Free system SMS would be sent to {phone_number}: {message[:50]}...")
-                # TODO: Store test messages in test storage for admin dashboard display
+                
+                # Store in test provider's sent_messages list for admin dashboard
+                test_provider = sms_gateway.get_test_provider()
+                if test_provider:
+                    test_message = {
+                        "phone_number": phone_number,
+                        "message": message,
+                        "timestamp": datetime.now(timezone.utc),
+                        "provider": "test",
+                        "message_id": f"test_free_{datetime.now(timezone.utc).timestamp()}",
+                        "status": "sent",
+                        "metadata": {"is_free_system_message": True, "original_provider": provider}
+                    }
+                    test_provider.sent_messages.append(test_message)
+                    
+                    # Keep only last 100 messages to prevent memory bloat
+                    if len(test_provider.sent_messages) > 100:
+                        test_provider.sent_messages = test_provider.sent_messages[-100:]
+                    
+                    logger.info(f"[TEST MODE] Test message stored for admin dashboard: {phone_number}")
             else:
                 # Send directly without cost tracking
                 await sms_gateway.send_sms(phone_number, message)
@@ -345,6 +385,27 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             },
             classification_result
         )
+        
+        # Store incoming test message in test provider for admin dashboard
+        if is_test_mode:
+            test_provider = sms_gateway.get_test_provider()
+            if test_provider:
+                test_message = {
+                    "phone_number": phone_number,
+                    "message": message_content,
+                    "timestamp": datetime.now(timezone.utc),
+                    "provider": "africas_talking",
+                    "message_id": f"test_in_{datetime.now(timezone.utc).timestamp()}",
+                    "status": "received",
+                    "metadata": {"is_incoming": True, "message_id": message_id}
+                }
+                test_provider.sent_messages.append(test_message)
+                
+                # Keep only last 100 messages to prevent memory bloat
+                if len(test_provider.sent_messages) > 100:
+                    test_provider.sent_messages = test_provider.sent_messages[-100:]
+                
+                logger.info(f"[TEST MODE] Incoming test message stored for admin dashboard: {phone_number}")
         
         # Handle different message types based on classification
         if classification_result.next_action == NextAction.PROCESS_AI:
@@ -504,6 +565,27 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             },
             classification_result
         )
+        
+        # Store incoming test message in test provider for admin dashboard
+        if is_test_mode:
+            test_provider = sms_gateway.get_test_provider()
+            if test_provider:
+                test_message = {
+                    "phone_number": phone_number,
+                    "message": message_content,
+                    "timestamp": datetime.now(timezone.utc),
+                    "provider": "twilio",
+                    "message_id": f"test_in_{datetime.now(timezone.utc).timestamp()}",
+                    "status": "received",
+                    "metadata": {"is_incoming": True, "message_id": message_sid}
+                }
+                test_provider.sent_messages.append(test_message)
+                
+                # Keep only last 100 messages to prevent memory bloat
+                if len(test_provider.sent_messages) > 100:
+                    test_provider.sent_messages = test_provider.sent_messages[-100:]
+                
+                logger.info(f"[TEST MODE] Incoming test message stored for admin dashboard: {phone_number}")
         
         # Handle different message types based on classification
         if classification_result.next_action == NextAction.PROCESS_AI:

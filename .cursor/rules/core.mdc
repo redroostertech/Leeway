@@ -1,0 +1,18 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+Begin each request with "LETS GOOOOOO!"
+
+# RULES WHEN DEBUGGING
+
+- Prefer `./start.sh --dev` over `python3 main.app`. This is to ensure that no regressions have been introduce to start up process. This also gives us the ability to debug messages directly.
+- At the start of each session, be sure to clear the logs.
+- Ask user for permission to test directly; end user may want to test themselves and provide direction.
+
+# RULES WHEN CREATE NEW ADMIN PAGES
+
+- Prefer to keep all styles inside of `./static/styles.css`
+- Ensure that each html page that is being create has their own `.js` file and is located within `./static/js`
+- Prefer **JQuery** over Javascript
