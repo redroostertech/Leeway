@@ -789,9 +789,6 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             classification_result
         )
         
-        # Extract test mode flag from provider data
-        is_test_mode = form_data.get("is_test_mode", False) if form_data else False
-        
         # Store incoming test message in test provider for admin dashboard
         if is_test_mode:
             test_provider = sms_gateway.get_test_provider()
