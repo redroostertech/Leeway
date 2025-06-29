@@ -476,7 +476,7 @@ class SMSProcessor:
             
             # Create AI prompt for memory synthesis
             if language == "sw":
-                prompt = f"""You are Zara, a friendly AI assistant. Analyze this memory query and provide a helpful response based on the conversation history.
+                prompt = f"""You are Zara, a helpful AI assistant. Answer this memory query based on the conversation history.
 
 Memory Query: "{memory_query}"
 
@@ -493,15 +493,18 @@ Time: {item['timestamp']}
 
 Instructions:
 - Analyze what the user is asking about from their memory query
-- Synthesize relevant information from the conversation history
-- Provide a helpful, conversational response in Swahili
-- Be specific about what was discussed and when
-- Keep the response concise but informative
+- Provide a direct, factual response in Swahili
+- Be concise and to the point
+- If the answer is 'no', briefly acknowledge and offer a relevant, helpful follow-up question or suggestion (e.g., 'No, you haven't. Is this something that is of interest to you?')
+- Focus on answering the specific question asked
 - If the query is about a specific topic, focus on that topic from the history
+- Do not use greetings or pleasantries like "Jambo" or "Habari"
+- Do not include any prefixes, names, or labels (like 'Assistant:'). Only return the direct answer.
+- Keep responses under 140 characters
 
 Respond in Swahili:"""
             else:
-                prompt = f"""You are Zara, a friendly AI assistant. Analyze this memory query and provide a helpful response based on the conversation history.
+                prompt = f"""You are Zara, a helpful AI assistant. Answer this memory query based on the conversation history.
 
 Memory Query: "{memory_query}"
 
@@ -518,11 +521,14 @@ Time: {item['timestamp']}
 
 Instructions:
 - Analyze what the user is asking about from their memory query
-- Synthesize relevant information from the conversation history
-- Provide a helpful, conversational response
-- Be specific about what was discussed and when
-- Keep the response concise but informative
+- Provide a direct, factual response
+- Be concise and to the point
+- If the answer is 'no', briefly acknowledge and offer a relevant, helpful follow-up question or suggestion (e.g., 'No, you haven't. Is this something that is of interest to you?')
+- Focus on answering the specific question asked
 - If the query is about a specific topic, focus on that topic from the history
+- Do not use greetings or pleasantries
+- Do not include any prefixes, names, or labels (like 'Assistant:'). Only return the direct answer.
+- Keep responses under 140 characters
 
 Respond:"""
             
