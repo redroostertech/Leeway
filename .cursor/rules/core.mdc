@@ -5,6 +5,15 @@ alwaysApply: true
 ---
 Begin each request with "LETS GOOOOOO!"
 
+# RULES FOR CONTEXT
+
+- When unsure about the context of the project, all details live in [README.md](mdc:README.md) and in the `/docs/` directory. Feel free to retrieve information from there
+
+# RULES FOR NEW FUNCTIONALITY
+
+- When creating new functionality ensure that there are complete and production ready implementation details.
+- Only use `# TODOs` when running out of context window
+
 # RULES WHEN DEBUGGING
 
 - Prefer `./start.sh --dev` over `python3 main.app`. This is to ensure that no regressions have been introduce to start up process. This also gives us the ability to debug messages directly.
@@ -16,3 +25,8 @@ Begin each request with "LETS GOOOOOO!"
 - Prefer to keep all styles inside of `./static/styles.css`
 - Ensure that each html page that is being create has their own `.js` file and is located within `./static/js`
 - Prefer **JQuery** over Javascript
+
+# RULES FOR CONTRIBUTING TO CODEBASE
+
+- Ensure any related documentation files or markdown docs are updated when necessary
+- We prefer to test code by ensuring `./start.sh --dev` runs successfully and upon it running successfully without any errors, organize all changes and additions into meaningful git commits with clear git messages. 

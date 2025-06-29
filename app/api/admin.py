@@ -3,6 +3,7 @@ Admin API endpoints for super admin portal.
 Provides authentication, statistics, and system management.
 """
 
+import math
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
@@ -875,13 +876,19 @@ async def simulate_test_expiry(
 
 @router.get("/api/test/messages")
 async def get_test_messages(
-    phone_number: str = Query(None),
+    page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
+    phone_number: str = Query(None),
+    provider: str = Query(None),
+    status: str = Query(None),
+    search: str = Query(None),
+    date_filter: str = Query("today"),
     current_user: AdminUser = Depends(require_operator)
 ):
-    """Get test SMS messages from the test provider."""
+    """Get test SMS messages from the test provider with pagination and filtering."""
     try:
         from ..services.sms_gateway import sms_gateway
+        from datetime import datetime, timezone, timedelta
         
         test_provider = sms_gateway.get_test_provider()
         if not test_provider:
@@ -889,18 +896,74 @@ async def get_test_messages(
         
         messages = test_provider.get_test_messages()
         
-        # Filter by phone number if provided
+        # Apply date filtering
+        if date_filter == "today":
+            # Get messages from today only
+            today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            today_end = today_start + timedelta(days=1)
+            messages = [
+                msg for msg in messages 
+                if today_start <= msg.get("timestamp", datetime.now(timezone.utc)) < today_end
+            ]
+        elif date_filter == "yesterday":
+            yesterday_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            yesterday_end = yesterday_start + timedelta(days=1)
+            messages = [
+                msg for msg in messages 
+                if yesterday_start <= msg.get("timestamp", datetime.now(timezone.utc)) < yesterday_end
+            ]
+        elif date_filter == "week":
+            week_start = datetime.now(timezone.utc) - timedelta(days=7)
+            messages = [
+                msg for msg in messages 
+                if msg.get("timestamp", datetime.now(timezone.utc)) >= week_start
+            ]
+        
+        # Apply filters
         if phone_number:
             if not phone_number.startswith('+'):
                 phone_number = '+' + phone_number
-            messages = [msg for msg in messages if msg["phone_number"] == phone_number]
+            messages = [msg for msg in messages if msg.get("phone_number") == phone_number]
         
-        # Limit results
-        messages = messages[-limit:] if limit else messages
+        if provider:
+            messages = [msg for msg in messages if msg.get("provider") == provider]
+        
+        if status:
+            messages = [msg for msg in messages if msg.get("status") == status]
+        
+        if search:
+            search_lower = search.lower()
+            messages = [
+                msg for msg in messages 
+                if search_lower in msg.get("message", "").lower() or 
+                   search_lower in msg.get("phone_number", "").lower()
+            ]
+        
+        # Calculate total count and pagination
+        total_count = len(messages)
+        total_pages = math.ceil(total_count / limit) if total_count > 0 else 1
+        
+        # Calculate messages for today (unfiltered except by date)
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        today_end = today_start + timedelta(days=1)
+        all_messages = test_provider.get_test_messages()
+        messages_today = len([
+            msg for msg in all_messages 
+            if today_start <= msg.get("timestamp", datetime.now(timezone.utc)) < today_end
+        ])
+        
+        # Apply pagination
+        start_idx = (page - 1) * limit
+        end_idx = start_idx + limit
+        paginated_messages = messages[start_idx:end_idx]
         
         return {
-            "messages": messages,
-            "total_count": len(messages),
+            "messages": paginated_messages,
+            "total_count": total_count,
+            "messages_today": messages_today,
+            "page": page,
+            "total_pages": total_pages,
+            "limit": limit,
             "is_test_mode": True
         }
         

@@ -5,14 +5,30 @@
  */
 
 // Global variables
-let feedInterval = null;
+let websocket = null;
 let isLiveFeedActive = true;
 let messageCount = 0;
+let reconnectAttempts = 0;
+let maxReconnectAttempts = 5;
+
+// Pagination variables
+let currentPage = 1;
+let totalPages = 1;
+let messagesPerPage = 20;
+let totalMessages = 0;
+let messagesToday = 0;
+let currentFilters = {
+    phone_number: '',
+    provider: '',
+    status: '',
+    search: '',
+    date_filter: 'today'
+};
 
 // Initialize dashboard
 document.addEventListener('DOMContentLoaded', function() {
     initializeDashboard();
-    startLiveFeed();
+    connectWebSocket();
     loadServiceInfo();
 });
 
@@ -27,6 +43,12 @@ async function initializeDashboard() {
         
         // Setup feed toggle
         document.getElementById('feedToggle').addEventListener('click', toggleLiveFeed);
+        
+        // Setup pagination
+        initializePagination();
+        
+        // Setup filters
+        initializeFilters();
         
     } catch (error) {
         showNotification('Error initializing dashboard: ' + error.message, 'error');
@@ -63,15 +85,173 @@ async function loadServiceInfo() {
     }
 }
 
-// Live feed functionality
-function startLiveFeed() {
-    if (feedInterval) clearInterval(feedInterval);
+// WebSocket connection management
+function connectWebSocket() {
+    if (websocket && websocket.readyState === WebSocket.OPEN) {
+        return;
+    }
     
-    feedInterval = setInterval(async () => {
-        if (isLiveFeedActive) {
-            await loadTestMessages();
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/webhook_tester`;
+    
+    try {
+        websocket = new WebSocket(wsUrl);
+        
+        websocket.onopen = function(event) {
+            console.log('WebSocket connected');
+            reconnectAttempts = 0;
+            updateConnectionStatus(true);
+            
+            // Send initial message to subscribe to webhook updates
+            websocket.send(JSON.stringify({
+                type: 'subscribe',
+                channel: 'webhook_messages'
+            }));
+            
+            // Request initial paginated data
+            requestMessages();
+        };
+        
+        websocket.onmessage = function(event) {
+            if (!isLiveFeedActive) return;
+            
+            try {
+                const data = JSON.parse(event.data);
+                handleWebSocketMessage(data);
+            } catch (error) {
+                console.error('Error parsing WebSocket message:', error);
+            }
+        };
+        
+        websocket.onclose = function(event) {
+            console.log('WebSocket disconnected');
+            updateConnectionStatus(false);
+            
+            // Attempt to reconnect if not manually closed
+            if (reconnectAttempts < maxReconnectAttempts && isLiveFeedActive) {
+                reconnectAttempts++;
+                console.log(`Attempting to reconnect (${reconnectAttempts}/${maxReconnectAttempts})...`);
+                setTimeout(() => connectWebSocket(), 3000 * reconnectAttempts);
+            }
+        };
+        
+        websocket.onerror = function(error) {
+            console.error('WebSocket error:', error);
+            updateConnectionStatus(false);
+        };
+        
+    } catch (error) {
+        console.error('Error creating WebSocket connection:', error);
+        updateConnectionStatus(false);
+    }
+}
+
+function handleWebSocketMessage(data) {
+    switch (data.type) {
+        case 'new_message':
+            // Update today's message count
+            messagesToday++;
+            document.getElementById('messagesToday').textContent = messagesToday;
+            
+            // Only add to feed if on first page and no active filters
+            if (currentPage === 1 && !hasActiveFilters()) {
+                addNewMessageToFeed(data.message);
+                // Also increment total messages for pagination
+                totalMessages++;
+                updatePaginationInfo();
+            }
+            break;
+        case 'message_update':
+            updateMessageInFeed(data.message);
+            break;
+        case 'stats_update':
+            updateStats(data.stats);
+            break;
+        case 'paginated_messages':
+            loadPaginatedMessages(data);
+            break;
+        case 'bulk_messages':
+            // Legacy support
+            loadMessagesFromData(data.messages);
+            break;
+        default:
+            console.log('Unknown WebSocket message type:', data.type);
+    }
+}
+
+function addNewMessageToFeed(message) {
+    const messagesContainer = document.getElementById('feedContent');
+    
+    // Create new message element
+    const messageElement = document.createElement('div');
+    messageElement.className = 'message-item';
+    messageElement.innerHTML = `
+        <div class="message-header">
+            <span class="message-phone">${message.phone_number}</span>
+            <span class="message-time">${new Date(message.timestamp).toLocaleString()}</span>
+        </div>
+        <div class="message-content">${message.message}</div>
+        <div class="message-meta">
+            <span class="message-provider">${message.provider}</span>
+            <span class="message-status ${message.status || 'pending'}">${message.status || 'pending'}</span>
+        </div>
+    `;
+    
+    // Add to top of feed
+    messagesContainer.insertBefore(messageElement, messagesContainer.firstChild);
+    
+    // Keep only last 10 messages
+    const messages = messagesContainer.children;
+    while (messages.length > messagesPerPage) {
+        messagesContainer.removeChild(messages[messages.length - 1]);
+    }
+    
+    // Add highlight animation
+    messageElement.style.animation = 'messageHighlight 3s ease-out';
+}
+
+function updateMessageInFeed(updatedMessage) {
+    const messagesContainer = document.getElementById('feedContent');
+    const messages = messagesContainer.children;
+    
+    // Find and update the message by phone number and timestamp (simple approach)
+    for (let messageElement of messages) {
+        const phoneSpan = messageElement.querySelector('.message-phone');
+        const timeSpan = messageElement.querySelector('.message-time');
+        
+        if (phoneSpan && phoneSpan.textContent === updatedMessage.phone_number) {
+            const statusSpan = messageElement.querySelector('.message-status');
+            if (statusSpan) {
+                statusSpan.textContent = updatedMessage.status || 'pending';
+                statusSpan.className = `message-status ${updatedMessage.status || 'pending'}`;
+            }
+            break;
         }
-    }, 5000); // Refresh every 5 seconds
+    }
+}
+
+function updateStats(stats) {
+    if (stats.messages_today !== undefined) {
+        document.getElementById('messagesToday').textContent = stats.messages_today;
+        messageCount = stats.messages_today;
+    }
+    if (stats.active_users !== undefined) {
+        document.getElementById('activeUsers').textContent = stats.active_users;
+    }
+    if (stats.ai_queries !== undefined) {
+        document.getElementById('aiQueries').textContent = stats.ai_queries;
+    }
+}
+
+function updateConnectionStatus(isConnected) {
+    const toggleBtn = document.getElementById('feedToggle');
+    if (isConnected) {
+        toggleBtn.innerHTML = '<i class="fas fa-wifi"></i> Live';
+        toggleBtn.className = 'btn feed-toggle active';
+    } else {
+        toggleBtn.innerHTML = '<i class="fas fa-wifi" style="opacity: 0.5;"></i> Disconnected';
+        toggleBtn.className = 'btn feed-toggle inactive';
+    }
 }
 
 function toggleLiveFeed() {
@@ -79,19 +259,56 @@ function toggleLiveFeed() {
     isLiveFeedActive = !isLiveFeedActive;
     
     if (isLiveFeedActive) {
-        toggleBtn.innerHTML = '<i class="fas fa-play"></i> Live';
-        toggleBtn.className = 'feed-toggle active';
-        startLiveFeed();
+        connectWebSocket();
+        showNotification('Live feed enabled', 'info');
     } else {
+        if (websocket && websocket.readyState === WebSocket.OPEN) {
+            websocket.close();
+        }
         toggleBtn.innerHTML = '<i class="fas fa-pause"></i> Paused';
-        toggleBtn.className = 'feed-toggle inactive';
-        if (feedInterval) clearInterval(feedInterval);
+        toggleBtn.className = 'btn feed-toggle inactive';
+        showNotification('Live feed paused', 'info');
     }
 }
 
 async function refreshFeed() {
-    await loadTestMessages();
+    // Request current page with filters
+    await requestMessages();
     showNotification('Feed refreshed', 'info');
+}
+
+function loadMessagesFromData(messages) {
+    const messagesContainer = document.getElementById('feedContent');
+    
+    if (messages && messages.length > 0) {
+        const messagesHtml = messages.slice(-10).reverse().map(msg => `
+            <div class="message-item">
+                <div class="message-header">
+                    <span class="message-phone">${msg.phone_number}</span>
+                    <span class="message-time">${new Date(msg.timestamp).toLocaleString()}</span>
+                </div>
+                <div class="message-content">${msg.message}</div>
+                <div class="message-meta">
+                    <span class="message-provider">${msg.provider}</span>
+                    <span class="message-status ${msg.status || 'pending'}">${msg.status || 'pending'}</span>
+                </div>
+            </div>
+        `).join('');
+        
+        messagesContainer.innerHTML = messagesHtml;
+        messageCount = messages.length;
+    } else {
+        messagesContainer.innerHTML = `
+            <div style="text-align: center; color: #666; margin-top: 50px;">
+                <i class="fas fa-comments" style="font-size: 2em; margin-bottom: 10px;"></i>
+                <p>No messages yet. Send a test message to see activity here.</p>
+            </div>
+        `;
+        messageCount = 0;
+    }
+    
+    // Update message count in status card
+    document.getElementById('messagesToday').textContent = messageCount;
 }
 
 // Webhook Test Functions
@@ -305,37 +522,9 @@ async function loadTestMessages() {
     try {
         const result = await adminAuth.apiRequestJson('/admin/api/test/messages');
         
-        const messagesContainer = document.getElementById('feedContent');
-        
-        if (result.messages && result.messages.length > 0) {
-            const messagesHtml = result.messages.slice(-10).reverse().map(msg => `
-                <div class="message-item">
-                    <div class="message-header">
-                        <span class="message-phone">${msg.phone_number}</span>
-                        <span class="message-time">${new Date(msg.timestamp).toLocaleString()}</span>
-                    </div>
-                    <div class="message-content">${msg.message}</div>
-                    <div class="message-meta">
-                        <span class="message-provider">${msg.provider}</span>
-                        <span class="message-status ${msg.status || 'pending'}">${msg.status || 'pending'}</span>
-                    </div>
-                </div>
-            `).join('');
-            
-            messagesContainer.innerHTML = messagesHtml;
-            messageCount = result.messages.length;
-        } else {
-            messagesContainer.innerHTML = `
-                <div style="text-align: center; color: #666; margin-top: 50px;">
-                    <i class="fas fa-comments" style="font-size: 2em; margin-bottom: 10px;"></i>
-                    <p>No messages yet. Send a test message to see activity here.</p>
-                </div>
-            `;
-            messageCount = 0;
+        if (result.messages) {
+            loadMessagesFromData(result.messages);
         }
-        
-        // Update message count in status card
-        document.getElementById('messagesToday').textContent = messageCount;
         
     } catch (error) {
         console.error('Error loading messages:', error);
@@ -361,9 +550,257 @@ function showNotification(message, type = 'info') {
     }, 5000);
 }
 
+// Pagination and Filtering Functions
+
+function initializePagination() {
+    messagesPerPage = parseInt(document.getElementById('pageSize').value);
+}
+
+function initializeFilters() {
+    // Add debounced search input handler
+    let searchTimeout;
+    document.getElementById('searchMessages').addEventListener('input', function() {
+        clearTimeout(searchTimeout);
+        searchTimeout = setTimeout(applyFilters, 500);
+    });
+}
+
+function requestMessages() {
+    if (websocket && websocket.readyState === WebSocket.OPEN) {
+        websocket.send(JSON.stringify({
+            type: 'request_paginated_messages',
+            page: currentPage,
+            limit: messagesPerPage,
+            filters: currentFilters
+        }));
+    } else {
+        // Fallback to HTTP request with pagination
+        loadTestMessagesWithPagination();
+    }
+}
+
+async function loadTestMessagesWithPagination() {
+    try {
+        const params = new URLSearchParams({
+            page: currentPage,
+            limit: messagesPerPage,
+            ...currentFilters
+        });
+        
+        const result = await adminAuth.apiRequestJson(`/admin/api/test/messages?${params}`);
+        
+        if (result) {
+            loadPaginatedMessages(result);
+        }
+        
+    } catch (error) {
+        console.error('Error loading paginated messages:', error);
+        document.getElementById('feedContent').innerHTML = `
+            <div style="text-align: center; color: #dc3545; margin-top: 50px;">
+                <i class="fas fa-exclamation-triangle" style="font-size: 2em; margin-bottom: 10px;"></i>
+                <p>Error loading messages: ${error.message}</p>
+            </div>
+        `;
+    }
+}
+
+function loadPaginatedMessages(data) {
+    const messagesContainer = document.getElementById('feedContent');
+    
+    // Update pagination state from response
+    totalMessages = data.total || data.total_count || 0;
+    totalPages = Math.ceil(totalMessages / messagesPerPage);
+    currentPage = data.page || 1;
+    
+    // Update today's message count if provided in response
+    if (data.messages_today !== undefined) {
+        messagesToday = data.messages_today;
+        document.getElementById('messagesToday').textContent = messagesToday;
+    } else if (data.total_count !== undefined && !hasActiveFilters()) {
+        // If no filters are active, the total_count represents today's messages
+        messagesToday = data.total_count;
+        document.getElementById('messagesToday').textContent = messagesToday;
+    }
+    
+    // Load messages
+    if (data.messages && data.messages.length > 0) {
+        const messagesHtml = data.messages.map(msg => `
+            <div class="message-item">
+                <div class="message-header">
+                    <span class="message-phone">${msg.phone_number}</span>
+                    <span class="message-time">${new Date(msg.timestamp).toLocaleString()}</span>
+                </div>
+                <div class="message-content">${msg.message}</div>
+                <div class="message-meta">
+                    <span class="message-provider">${msg.provider}</span>
+                    <span class="message-status ${msg.status || 'pending'}">${msg.status || 'pending'}</span>
+                </div>
+            </div>
+        `).join('');
+        
+        messagesContainer.innerHTML = messagesHtml;
+    } else {
+        messagesContainer.innerHTML = `
+            <div style="text-align: center; color: #666; margin-top: 50px;">
+                <i class="fas fa-comments" style="font-size: 2em; margin-bottom: 10px;"></i>
+                <p>No messages found matching your criteria.</p>
+            </div>
+        `;
+    }
+    
+    // Update pagination UI
+    updatePaginationUI();
+    updateResultsCount();
+}
+
+function updatePaginationUI() {
+    const paginationContainer = document.getElementById('paginationContainer');
+    
+    if (totalPages > 1) {
+        paginationContainer.style.display = 'flex';
+        
+        // Update pagination info
+        updatePaginationInfo();
+        
+        // Update navigation buttons
+        document.getElementById('firstPageBtn').disabled = currentPage === 1;
+        document.getElementById('prevPageBtn').disabled = currentPage === 1;
+        document.getElementById('nextPageBtn').disabled = currentPage === totalPages;
+        document.getElementById('lastPageBtn').disabled = currentPage === totalPages;
+        
+        // Update page numbers
+        updatePageNumbers();
+    } else {
+        paginationContainer.style.display = 'none';
+    }
+}
+
+function updatePaginationInfo() {
+    const startItem = (currentPage - 1) * messagesPerPage + 1;
+    const endItem = Math.min(currentPage * messagesPerPage, totalMessages);
+    
+    document.getElementById('paginationInfo').textContent = 
+        `Page ${currentPage} of ${totalPages} (${startItem}-${endItem} of ${totalMessages} messages)`;
+}
+
+function updatePageNumbers() {
+    const paginationPages = document.getElementById('paginationPages');
+    paginationPages.innerHTML = '';
+    
+    // Calculate page range to show
+    const maxPages = 5;
+    let startPage = Math.max(1, currentPage - Math.floor(maxPages / 2));
+    let endPage = Math.min(totalPages, startPage + maxPages - 1);
+    
+    // Adjust start page if we're near the end
+    if (endPage - startPage < maxPages - 1) {
+        startPage = Math.max(1, endPage - maxPages + 1);
+    }
+    
+    // Add page numbers
+    for (let i = startPage; i <= endPage; i++) {
+        const pageBtn = document.createElement('button');
+        pageBtn.className = `page-number ${i === currentPage ? 'active' : ''}`;
+        pageBtn.textContent = i;
+        pageBtn.onclick = () => goToPage(i);
+        paginationPages.appendChild(pageBtn);
+    }
+}
+
+function updateResultsCount() {
+    const resultsCount = document.getElementById('resultsCount');
+    const startItem = (currentPage - 1) * messagesPerPage + 1;
+    const endItem = Math.min(currentPage * messagesPerPage, totalMessages);
+    
+    resultsCount.textContent = `Showing ${startItem}-${endItem} of ${totalMessages} messages`;
+}
+
+function goToPage(page) {
+    if (page >= 1 && page <= totalPages && page !== currentPage) {
+        currentPage = page;
+        requestMessages();
+    }
+}
+
+function goToPreviousPage() {
+    if (currentPage > 1) {
+        goToPage(currentPage - 1);
+    }
+}
+
+function goToNextPage() {
+    if (currentPage < totalPages) {
+        goToPage(currentPage + 1);
+    }
+}
+
+function changePageSize() {
+    messagesPerPage = parseInt(document.getElementById('pageSize').value);
+    currentPage = 1; // Reset to first page
+    requestMessages();
+}
+
+function applyFilters() {
+    // Collect filter values
+    currentFilters = {
+        search: document.getElementById('searchMessages').value.trim(),
+        provider: document.getElementById('filterProvider').value,
+        status: document.getElementById('filterStatus').value,
+        phone_number: document.getElementById('filterPhone').value.trim(),
+        date_filter: document.getElementById('filterDate').value
+    };
+    
+    // Reset to first page when applying filters
+    currentPage = 1;
+    
+    // Request filtered data
+    requestMessages();
+}
+
+function clearFilters() {
+    // Clear all filter inputs
+    document.getElementById('searchMessages').value = '';
+    document.getElementById('filterProvider').value = '';
+    document.getElementById('filterStatus').value = '';
+    document.getElementById('filterPhone').value = '';
+    document.getElementById('filterDate').value = 'today'; // Reset to today
+    
+    // Reset filters object
+    currentFilters = {
+        search: '',
+        provider: '',
+        status: '',
+        phone_number: '',
+        date_filter: 'today'
+    };
+    
+    // Reset to first page
+    currentPage = 1;
+    
+    // Request unfiltered data
+    requestMessages();
+    
+    showNotification('Filters cleared', 'info');
+}
+
+function hasActiveFilters() {
+    // Check if any filters are active (excluding default date filter)
+    return currentFilters.search !== '' || 
+           currentFilters.provider !== '' || 
+           currentFilters.status !== '' || 
+           currentFilters.phone_number !== '' ||
+           (currentFilters.date_filter !== 'today' && currentFilters.date_filter !== '');
+}
+
+// Override the original loadTestMessages to use pagination
+const originalLoadTestMessages = loadTestMessages;
+loadTestMessages = function() {
+    requestMessages();
+};
+
 // Cleanup on page unload
 window.addEventListener('beforeunload', function() {
-    if (feedInterval) {
-        clearInterval(feedInterval);
+    if (websocket && websocket.readyState === WebSocket.OPEN) {
+        websocket.close();
     }
 });

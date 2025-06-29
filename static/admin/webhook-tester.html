@@ -96,30 +96,6 @@
                 <!-- Main Content Grid -->
                 <div class="content-grid">
                     <div class="main-content">
-                        <!-- Live Message Feed -->
-                        <div class="live-feed">
-                            <div class="feed-header">
-                                <div class="feed-title">
-                                    <i class="fas fa-broadcast-tower"></i>
-                                    Live Message Feed
-                                </div>
-                                <div class="feed-controls">
-                                    <button class="feed-toggle active" id="feedToggle">
-                                        <i class="fas fa-play"></i> Live
-                                    </button>
-                                    <button class="btn btn-info" onclick="refreshFeed()">
-                                        <i class="fas fa-sync-alt"></i> Refresh
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="feed-content" id="feedContent">
-                                <div style="text-align: center; color: #666; margin-top: 50px;">
-                                    <i class="fas fa-comments" style="font-size: 2em; margin-bottom: 10px;"></i>
-                                    <p>Waiting for messages...</p>
-                                </div>
-                            </div>
-                        </div>
-
                         <!-- Test Panel -->
                         <div class="test-panel">
                             <div class="panel-header">
@@ -154,6 +130,113 @@
                             <div id="webhookResults" class="results" style="display: none;">
                                 <h4>Response:</h4>
                                 <pre id="webhookResponse"></pre>
+                            </div>
+                        </div>
+
+                        <!-- Live Message Feed -->
+                        <div class="live-feed">
+                            <div class="feed-header">
+                                <div class="feed-title">
+                                    <i class="fas fa-broadcast-tower"></i>
+                                    Live Message Feed
+                                </div>
+                                <div class="feed-controls">
+                                    <button class="feed-toggle active" id="feedToggle">
+                                        <i class="fas fa-play"></i> Live
+                                    </button>
+                                    <button class="btn btn-info" onclick="refreshFeed()">
+                                        <i class="fas fa-sync-alt"></i> Refresh
+                                    </button>
+                                </div>
+                            </div>
+                            
+                            <!-- Filters and Search -->
+                            <div class="feed-filters">
+                                <div class="filter-row">
+                                    <div class="filter-group"><input type="text" id="searchMessages" placeholder="Search messages..." class="filter-input"><button class="filter-btn" onclick="applyFilters()"><i class="fas fa-search"></i></button></div>
+                                    
+                                    <div class="filter-group">
+                                        <select id="filterProvider" class="filter-select" onchange="applyFilters()">
+                                            <option value="">All Providers</option>
+                                            <option value="twilio">Twilio</option>
+                                            <option value="africas_talking">Africa's Talking</option>
+                                        </select>
+                                    </div>
+                                    
+                                    <div class="filter-group">
+                                        <select id="filterStatus" class="filter-select" onchange="applyFilters()">
+                                            <option value="">All Status</option>
+                                            <option value="pending">Pending</option>
+                                            <option value="delivered">Delivered</option>
+                                            <option value="failed">Failed</option>
+                                            <option value="sent">Sent</option>
+                                        </select>
+                                    </div>
+                                    
+                                    <div class="filter-group">
+                                        <input type="tel" id="filterPhone" placeholder="Filter by phone..." class="filter-input" onchange="applyFilters()">
+                                    </div>
+                                    
+                                    <div class="filter-group">
+                                        <select id="filterDate" class="filter-select" onchange="applyFilters()">
+                                            <option value="today">Today</option>
+                                            <option value="yesterday">Yesterday</option>
+                                            <option value="week">Last 7 Days</option>
+                                            <option value="all">All Time</option>
+                                        </select>
+                                    </div>
+                                    
+                                    <div class="filter-group">
+                                        <button class="filter-btn" onclick="clearFilters()">
+                                            <i class="fas fa-times"></i> Clear
+                                        </button>
+                                    </div>
+                                </div>
+                                
+                                <div class="results-info">
+                                    <span id="resultsCount">Loading...</span>
+                                    <div class="page-size-selector">
+                                        <label>Show:</label>
+                                        <select id="pageSize" onchange="changePageSize()">
+                                            <option value="10">10</option>
+                                            <option value="20" selected>20</option>
+                                            <option value="50">50</option>
+                                            <option value="100">100</option>
+                                        </select>
+                                        <span>per page</span>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="feed-content" id="feedContent">
+                                <div style="text-align: center; color: #666; margin-top: 50px;">
+                                    <i class="fas fa-comments" style="font-size: 2em; margin-bottom: 10px;"></i>
+                                    <p>Waiting for messages...</p>
+                                </div>
+                            </div>
+                            
+                            <!-- Pagination Controls -->
+                            <div class="pagination-container" id="paginationContainer" style="display: none;">
+                                <div class="pagination-info">
+                                    <span id="paginationInfo">Page 1 of 1 (0 messages)</span>
+                                </div>
+                                <div class="pagination-controls">
+                                    <button class="pagination-btn" id="firstPageBtn" onclick="goToPage(1)" disabled>
+                                        <i class="fas fa-angle-double-left"></i>
+                                    </button>
+                                    <button class="pagination-btn" id="prevPageBtn" onclick="goToPreviousPage()" disabled>
+                                        <i class="fas fa-angle-left"></i>
+                                    </button>
+                                    <div class="pagination-pages" id="paginationPages">
+                                        <!-- Page numbers will be inserted here -->
+                                    </div>
+                                    <button class="pagination-btn" id="nextPageBtn" onclick="goToNextPage()" disabled>
+                                        <i class="fas fa-angle-right"></i>
+                                    </button>
+                                    <button class="pagination-btn" id="lastPageBtn" onclick="goToPage(totalPages)" disabled>
+                                        <i class="fas fa-angle-double-right"></i>
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     </div>

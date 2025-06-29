@@ -419,3 +419,23 @@ async def check_service_health() -> Dict[str, Any]:
         health_status["status"] = "degraded"
     
     return health_status
+
+
+async def get_current_admin_user_websocket(websocket) -> Optional[AdminUser]:
+    """Get current admin user for WebSocket connections (simplified auth)."""
+    # For now, allow all WebSocket connections for webhook tester
+    # In production, you might want to implement token-based authentication
+    # via query parameters or headers
+    try:
+        # You could extract token from query parameters like:
+        # token = websocket.query_params.get("token")
+        # if token:
+        #     # Validate token and return user
+        #     pass
+        
+        # For development, allow all connections
+        return None
+        
+    except Exception as e:
+        logger.error(f"Error authenticating WebSocket: {e}")
+        return None

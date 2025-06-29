@@ -141,6 +141,18 @@ class TestSMSProvider(BaseSMSProvider):
             if len(self.sent_messages) > 100:
                 self.sent_messages = self.sent_messages[-100:]
             
+            # Broadcast to WebSocket connections for real-time updates
+            try:
+                import asyncio
+                from ..services.websocket_manager import websocket_manager
+                
+                # Create task for WebSocket broadcast (non-blocking)
+                asyncio.create_task(websocket_manager.notify_new_message(test_message))
+                
+            except Exception as e:
+                # Don't fail SMS sending if WebSocket fails
+                logger.warning(f"Failed to broadcast test message via WebSocket: {e}")
+            
             logger.info(f"[TEST MODE] SMS would be sent to {phone_number}: {message[:50]}...")
             
             return SMSResponse(

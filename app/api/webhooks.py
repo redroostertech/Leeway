@@ -28,6 +28,7 @@ from ..services.cost_tracker import cost_tracker
 from ..services.consent_service import sms_consent_service
 from ..services.message_classifier import message_classifier, NextAction
 from ..services.queue_processor import queue_processor, AIProcessingRequest
+from ..services.websocket_manager import websocket_manager
 from .dependencies import get_current_user
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -238,6 +239,12 @@ class SMSProcessor:
                     if len(test_provider.sent_messages) > 100:
                         test_provider.sent_messages = test_provider.sent_messages[-100:]
                     
+                    # Broadcast to WebSocket connections for real-time updates
+                    try:
+                        asyncio.create_task(websocket_manager.notify_new_message(test_message))
+                    except Exception as e:
+                        logger.warning(f"Failed to broadcast test message via WebSocket: {e}")
+                    
                     logger.info(f"[TEST MODE] Test message stored for admin dashboard: {phone_number}")
             else:
                 # Send directly without cost tracking
@@ -404,6 +411,12 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                 # Keep only last 100 messages to prevent memory bloat
                 if len(test_provider.sent_messages) > 100:
                     test_provider.sent_messages = test_provider.sent_messages[-100:]
+                
+                # Broadcast to WebSocket connections for real-time updates
+                try:
+                    asyncio.create_task(websocket_manager.notify_new_message(test_message))
+                except Exception as e:
+                    logger.warning(f"Failed to broadcast test message via WebSocket: {e}")
                 
                 logger.info(f"[TEST MODE] Incoming test message stored for admin dashboard: {phone_number}")
         
@@ -584,6 +597,12 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
                 # Keep only last 100 messages to prevent memory bloat
                 if len(test_provider.sent_messages) > 100:
                     test_provider.sent_messages = test_provider.sent_messages[-100:]
+                
+                # Broadcast to WebSocket connections for real-time updates
+                try:
+                    asyncio.create_task(websocket_manager.notify_new_message(test_message))
+                except Exception as e:
+                    logger.warning(f"Failed to broadcast test message via WebSocket: {e}")
                 
                 logger.info(f"[TEST MODE] Incoming test message stored for admin dashboard: {phone_number}")
         

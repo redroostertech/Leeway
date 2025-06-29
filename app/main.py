@@ -14,7 +14,7 @@ import uvicorn
 
 from .core.config import settings
 from .core.logging import logger, log_error, setup_standard_logging
-from .api import webhooks, health, admin, user
+from .api import webhooks, health, admin, user, websocket
 from .services.memory_manager import memory_manager
 from .services.language_service import language_service
 from .services.sms_gateway import sms_gateway
@@ -211,6 +211,7 @@ app.include_router(webhooks.router, prefix="/api/v1")
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(admin.router)
 app.include_router(user.router)
+app.include_router(websocket.router)
 
 # Mount static files
 app.mount("/static", StaticFiles(directory="static"), name="static")
