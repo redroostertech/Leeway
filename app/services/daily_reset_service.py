@@ -30,7 +30,7 @@ class DailyResetService:
         try:
             # Connect to RabbitMQ
             self.connection = await aio_pika.connect_robust(
-                settings.rabbitmq.url,
+                settings.database.rabbitmq_url,
                 timeout=30
             )
             self.channel = await self.connection.channel()
