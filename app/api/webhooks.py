@@ -119,13 +119,8 @@ class SMSProcessor:
             
             # Step 3: Handle based on classification result
             if classification_result.next_action in [NextAction.PROCESS_AI, NextAction.INTERRUPTION]:
-                # Send immediate "Thinking..." response (FREE - system feedback)
-                thinking_msg = "Thinking..."
-                if classification_result.detected_language == "sw":
-                    thinking_msg = "Nafikiria..."
-                
-                # Send thinking message for free (no cost tracking)
-                await SMSProcessor._send_free_sms(phone_number, thinking_msg, provider, is_test_mode)
+                # Create user ID
+                user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
                 
                 # Process language detection
                 language_analysis = await language_service.process_sms_text(message_content)
@@ -201,7 +196,6 @@ class SMSProcessor:
                     "phone_number": phone_number,
                     "message_type": "ai_processing_queued",
                     "classification": classification_result.__dict__,
-                    "thinking_sent": thinking_msg,
                     "is_interruption": classification_result.is_interruption,
                     "credits_needed": credits_needed
                 }
@@ -735,18 +729,60 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
         
         # Handle different message types based on classification
         if classification_result.next_action == NextAction.PROCESS_AI:
-            # Send immediate "Thinking..." feedback (FREE - system message)
-            thinking_msg = "Thinking..."
-            if classification_result.detected_language == "sw":
-                thinking_msg = "Nafikiria..."
-            
-            await SMSProcessor._send_free_sms(phone_number, thinking_msg, "africas_talking", is_test_mode)
-            
             # Create user ID
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Process language detection
             language_analysis = await language_service.process_sms_text(message_content)
+            
+            # Use default provider for complexity check (or pick based on config)
+            provider_for_calc = "africas_talking" if "africas_talking" in ["claude-sonnet", "gemini-flash", "gpt-4o"] else "claude-sonnet"
+            from app.services.credit_calculator import credit_calculator
+            credit_calc = await credit_calculator.calculate_credits_needed(
+                text=message_content,
+                provider=provider_for_calc,
+                language=language_analysis["detected_language"]
+            )
+            credits_needed = credit_calc["credits_needed"]
+            
+            # Check user credits
+            user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
+            if not user_credit_ok:
+                # Calculate next reload time (next day at midnight UTC)
+                now = datetime.now(timezone.utc)
+                tomorrow = now + timedelta(days=1)
+                next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                
+                credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                if classification_result.detected_language == "sw":
+                    credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                
+                await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, "africas_talking", is_test_mode)
+                # Optionally broadcast to websocket (live feed)
+                try:
+                    message_dict = {
+                        "phone_number": phone_number,
+                        "message": credit_limit_msg,
+                        "provider": "africas_talking",
+                        "is_free": True,
+                        "is_test_mode": is_test_mode,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "status": "sent",
+                        "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
+                        "metadata": {"live_feed": True, "credit_limit": True}
+                    }
+                    asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                except Exception as e:
+                    logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
+                return {
+                    "success": False,
+                    "phone_number": phone_number,
+                    "message_type": "credit_limit_reached",
+                    "response_sent": credit_limit_msg,
+                    "classification": classification_result.__dict__,
+                    "credits_needed": credits_needed
+                }
             
             # Enqueue AI processing request
             ai_request = AIProcessingRequest(
@@ -776,18 +812,60 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             return "SMS received successfully"
             
         elif classification_result.next_action == NextAction.INTERRUPTION:
-            # Send immediate interruption notification (FREE - system message)
-            interruption_msg = "Interrupting previous message..."
-            if classification_result.detected_language == "sw":
-                interruption_msg = "Kukatiza ujumbe uliotangulia..."
-            
-            await SMSProcessor._send_free_sms(phone_number, interruption_msg, "africas_talking", is_test_mode)
-            
             # Create user ID
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Process language detection
             language_analysis = await language_service.process_sms_text(message_content)
+            
+            # Use default provider for complexity check (or pick based on config)
+            provider_for_calc = "africas_talking" if "africas_talking" in ["claude-sonnet", "gemini-flash", "gpt-4o"] else "claude-sonnet"
+            from app.services.credit_calculator import credit_calculator
+            credit_calc = await credit_calculator.calculate_credits_needed(
+                text=message_content,
+                provider=provider_for_calc,
+                language=language_analysis["detected_language"]
+            )
+            credits_needed = credit_calc["credits_needed"]
+            
+            # Check user credits
+            user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
+            if not user_credit_ok:
+                # Calculate next reload time (next day at midnight UTC)
+                now = datetime.now(timezone.utc)
+                tomorrow = now + timedelta(days=1)
+                next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                
+                credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                if classification_result.detected_language == "sw":
+                    credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                
+                await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, "africas_talking", is_test_mode)
+                # Optionally broadcast to websocket (live feed)
+                try:
+                    message_dict = {
+                        "phone_number": phone_number,
+                        "message": credit_limit_msg,
+                        "provider": "africas_talking",
+                        "is_free": True,
+                        "is_test_mode": is_test_mode,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "status": "sent",
+                        "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
+                        "metadata": {"live_feed": True, "credit_limit": True}
+                    }
+                    asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                except Exception as e:
+                    logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
+                return {
+                    "success": False,
+                    "phone_number": phone_number,
+                    "message_type": "credit_limit_reached",
+                    "response_sent": credit_limit_msg,
+                    "classification": classification_result.__dict__,
+                    "credits_needed": credits_needed
+                }
             
             # Enqueue AI processing request (will cancel previous)
             ai_request = AIProcessingRequest(
@@ -934,18 +1012,60 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
         
         # Handle different message types based on classification
         if classification_result.next_action == NextAction.PROCESS_AI:
-            # Send immediate "Thinking..." feedback (FREE - system message)
-            thinking_msg = "Thinking..."
-            if classification_result.detected_language == "sw":
-                thinking_msg = "Nafikiria..."
-            
-            await SMSProcessor._send_free_sms(phone_number, thinking_msg, "twilio", is_test_mode)
-            
             # Create user ID
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Process language detection
             language_analysis = await language_service.process_sms_text(message_content)
+            
+            # Use default provider for complexity check (or pick based on config)
+            provider_for_calc = "twilio" if "twilio" in ["claude-sonnet", "gemini-flash", "gpt-4o"] else "claude-sonnet"
+            from app.services.credit_calculator import credit_calculator
+            credit_calc = await credit_calculator.calculate_credits_needed(
+                text=message_content,
+                provider=provider_for_calc,
+                language=language_analysis["detected_language"]
+            )
+            credits_needed = credit_calc["credits_needed"]
+            
+            # Check user credits
+            user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
+            if not user_credit_ok:
+                # Calculate next reload time (next day at midnight UTC)
+                now = datetime.now(timezone.utc)
+                tomorrow = now + timedelta(days=1)
+                next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                
+                credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                if classification_result.detected_language == "sw":
+                    credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                
+                await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, "twilio", is_test_mode)
+                # Optionally broadcast to websocket (live feed)
+                try:
+                    message_dict = {
+                        "phone_number": phone_number,
+                        "message": credit_limit_msg,
+                        "provider": "twilio",
+                        "is_free": True,
+                        "is_test_mode": is_test_mode,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "status": "sent",
+                        "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
+                        "metadata": {"live_feed": True, "credit_limit": True}
+                    }
+                    asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                except Exception as e:
+                    logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
+                return {
+                    "success": False,
+                    "phone_number": phone_number,
+                    "message_type": "credit_limit_reached",
+                    "response_sent": credit_limit_msg,
+                    "classification": classification_result.__dict__,
+                    "credits_needed": credits_needed
+                }
             
             # Enqueue AI processing request
             ai_request = AIProcessingRequest(
@@ -974,18 +1094,60 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
             return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
             
         elif classification_result.next_action == NextAction.INTERRUPTION:
-            # Send immediate interruption notification (FREE - system message)
-            interruption_msg = "Interrupting previous message..."
-            if classification_result.detected_language == "sw":
-                interruption_msg = "Kukatiza ujumbe uliotangulia..."
-            
-            await SMSProcessor._send_free_sms(phone_number, interruption_msg, "twilio", is_test_mode)
-            
             # Create user ID
             user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Process language detection
             language_analysis = await language_service.process_sms_text(message_content)
+            
+            # Use default provider for complexity check (or pick based on config)
+            provider_for_calc = "twilio" if "twilio" in ["claude-sonnet", "gemini-flash", "gpt-4o"] else "claude-sonnet"
+            from app.services.credit_calculator import credit_calculator
+            credit_calc = await credit_calculator.calculate_credits_needed(
+                text=message_content,
+                provider=provider_for_calc,
+                language=language_analysis["detected_language"]
+            )
+            credits_needed = credit_calc["credits_needed"]
+            
+            # Check user credits
+            user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
+            if not user_credit_ok:
+                # Calculate next reload time (next day at midnight UTC)
+                now = datetime.now(timezone.utc)
+                tomorrow = now + timedelta(days=1)
+                next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                
+                credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                if classification_result.detected_language == "sw":
+                    credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                
+                await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, "twilio", is_test_mode)
+                # Optionally broadcast to websocket (live feed)
+                try:
+                    message_dict = {
+                        "phone_number": phone_number,
+                        "message": credit_limit_msg,
+                        "provider": "twilio",
+                        "is_free": True,
+                        "is_test_mode": is_test_mode,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "status": "sent",
+                        "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
+                        "metadata": {"live_feed": True, "credit_limit": True}
+                    }
+                    asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                except Exception as e:
+                    logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
+                return {
+                    "success": False,
+                    "phone_number": phone_number,
+                    "message_type": "credit_limit_reached",
+                    "response_sent": credit_limit_msg,
+                    "classification": classification_result.__dict__,
+                    "credits_needed": credits_needed
+                }
             
             # Enqueue AI processing request (will cancel previous)
             ai_request = AIProcessingRequest(
@@ -1016,9 +1178,6 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
         elif classification_result.next_action == NextAction.MEMORY_QUERY:
             # Handle memory queries - retrieve previous conversation history
             logger.info(f"🔍 [MEMORY] Processing memory query for {phone_number}: {message_content}")
-            
-            # Create user ID
-            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Send immediate "Searching..." response (FREE - system feedback)
             searching_msg = "Searching your conversation history..."

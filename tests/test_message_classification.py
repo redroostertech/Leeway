@@ -117,9 +117,9 @@ async def test_free_system_messages():
     # Test different types of system messages
     system_messages = [
         {
-            "type": "thinking",
-            "message": "Thinking...",
-            "sw_message": "Nafikiria..."
+            "type": "working",
+            "message": "Working on your request...",
+            "sw_message": "Ninafanya kazi na ombi lako..."
         },
         {
             "type": "interruption",
@@ -344,8 +344,8 @@ async def test_africas_talking_webhook():
         print(f"   Language: {classification.detected_language}")
         
         if classification.next_action == NextAction.PROCESS_AI:
-            print("   ✅ Would send 'Thinking...' message")
             print("   ✅ Would enqueue AI processing request")
+            print("   ℹ️ No immediate 'Thinking...' message sent (working message sent after timeout instead)")
         else:
             print(f"   ⚠️  Unexpected classification: {classification.next_action.value}")
         
@@ -407,7 +407,7 @@ async def test_africas_talking_webhook():
         print(f"   Language: {swahili_classification.detected_language}")
         
         if swahili_classification.detected_language == "sw":
-            print("   ✅ Would send Swahili 'Nafikiria...' message")
+            print("   ✅ Would send Swahili working message after timeout")
         else:
             print(f"   ⚠️  Language detection: {swahili_classification.detected_language}")
         
@@ -521,6 +521,108 @@ async def test_webhook_unified_logic():
         print(f"❌ Unified webhook logic test failed: {e}")
 
 
+async def test_africas_talking_webhook_new():
+    """Test Africa's Talking webhook with new message classification."""
+    print("\n=== Testing Africa's Talking Webhook ===")
+    
+    try:
+        # Test AI processing classification
+        result = await message_classifier.classify_message(
+            phone_number="+1234567890",
+            message="What is the weather like today?",
+            previous_context=None
+        )
+        
+        assert result.next_action == NextAction.PROCESS_AI
+        assert result.confidence > 0.8
+        print("   ✅ AI processing classification works correctly")
+        print("   ℹ️ No immediate 'Thinking...' message sent (working message sent after timeout instead)")
+        
+        # Test 2: Interruption Message
+        print("2. Testing interruption message...")
+        interruption_message = "Actually, never mind that"
+        
+        # Classify interruption
+        interruption_classification = await message_classifier.classify_message(
+            interruption_message, "+1234567890"
+        )
+        print(f"   Classification: {interruption_classification.next_action.value}")
+        print(f"   Is interruption: {interruption_classification.is_interruption}")
+        
+        if interruption_classification.next_action == NextAction.INTERRUPTION:
+            print("   ✅ Would send interruption notification")
+            print("   ✅ Would enqueue AI request (canceling previous)")
+        else:
+            print(f"   ⚠️  Unexpected classification: {interruption_classification.next_action.value}")
+        
+        # Test 3: Consent Command
+        print("3. Testing consent command...")
+        consent_message = "STOP"
+        
+        consent_classification = await message_classifier.classify_message(
+            consent_message, "+1234567890"
+        )
+        print(f"   Classification: {consent_classification.next_action.value}")
+        
+        if consent_classification.next_action == NextAction.CONSENT_COMMAND:
+            print("   ✅ Would handle consent command immediately")
+            print("   ✅ Would send consent response (no AI processing)")
+        else:
+            print(f"   ⚠️  Unexpected classification: {consent_classification.next_action.value}")
+        
+        # Test 4: Spam Message
+        print("4. Testing spam message...")
+        spam_message = "BUY NOW!!! LIMITED TIME OFFER!!!"
+        
+        spam_classification = await message_classifier.classify_message(
+            spam_message, "+1234567890"
+        )
+        print(f"   Classification: {spam_classification.next_action.value}")
+        
+        if spam_classification.next_action == NextAction.SPAM:
+            print("   ✅ Would send spam rejection message")
+            print("   ✅ Would not enqueue AI processing")
+        else:
+            print(f"   ⚠️  Unexpected classification: {spam_classification.next_action.value}")
+        
+        # Test 5: Swahili Language
+        print("5. Testing Swahili language...")
+        swahili_message = "Hali ya hewa leo ni nini?"
+        
+        swahili_classification = await message_classifier.classify_message(
+            swahili_message, "+1234567890"
+        )
+        print(f"   Classification: {swahili_classification.next_action.value}")
+        print(f"   Language: {swahili_classification.detected_language}")
+        
+        if swahili_classification.detected_language == "sw":
+            print("   ✅ Would send Swahili working message after timeout")
+        else:
+            print(f"   ⚠️  Language detection: {swahili_classification.detected_language}")
+        
+        # Test 6: Phone Number Normalization
+        print("6. Testing phone number normalization...")
+        raw_phone = "1234567890"  # Without + prefix
+        
+        # Simulate webhook processing
+        normalized_phone = raw_phone
+        if not normalized_phone.startswith('+'):
+            normalized_phone = '+' + normalized_phone
+        
+        print(f"   Raw phone: {raw_phone}")
+        print(f"   Normalized: {normalized_phone}")
+        print("   ✅ Phone number normalization working")
+        
+        # Clear conversation context
+        message_classifier.clear_conversation_context("+1234567890")
+        print("7. Conversation context cleared")
+        
+        print("✅ Africa's Talking webhook tests completed")
+        
+    except Exception as e:
+        print(f"❌ Africa's Talking webhook test failed: {e}")
+
+
 async def main():
     """Run all tests."""
     print("🧪 Testing New Message Classification and Queue Processing System")
@@ -549,6 +651,9 @@ async def main():
     
     # Test full flow
     await test_full_flow()
+    
+    # Test Africa's Talking webhook new
+    await test_africas_talking_webhook_new()
     
     print("\n" + "=" * 70)
     print("🎉 All tests completed!")

@@ -25,6 +25,7 @@ from ..models.base import SMSMessage, AIQuery, AIMetaData, AIProcessingRequest
 from ..services.auth_service import auth_service
 from ..services.credit_calculator import credit_calculator
 from ..services.memory_manager import MemoryContext
+from app.services.fact_checker_agent import fact_checker, FactCheckResult
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +198,7 @@ class QueueProcessor:
                 
                 # Start timeout task for "working on it" message
                 timeout_task = asyncio.create_task(
-                    self._send_working_message_if_needed(request, 2.5)  # 2.5 seconds timeout
+                    self._send_working_message_if_needed(request, 3.0)  # 3.0 seconds timeout
                 )
                 
                 # Estimate credits needed for the query
@@ -247,6 +248,32 @@ class QueueProcessor:
                     
                     ai_response.content = error_msg
                     ai_response.error = None  # Clear the error
+                
+                # FACT CHECKING: Verify AI response for factual accuracy
+                logger.info(f"🔍 [FACT_CHECKER] Starting fact check for user {request.user_id}")
+                fact_check_result = await fact_checker.check_response(
+                    original_response=ai_response.content,
+                    user_query=request.original_message,
+                    user_id=request.user_id
+                )
+                
+                # Use corrected response if issues were found
+                if not fact_check_result.is_accurate and fact_check_result.corrected_response:
+                    logger.info(f"🔍 [FACT_CHECKER] Using corrected response for user {request.user_id}")
+                    logger.info(f"🔍 [FACT_CHECKER] Issues found: {fact_check_result.issues_found}")
+                    ai_response.content = fact_check_result.corrected_response
+                    ai_response.fact_check_info = {
+                        "original_response": ai_response.content,
+                        "corrected_response": fact_check_result.corrected_response,
+                        "issues_found": fact_check_result.issues_found,
+                        "verification_notes": fact_check_result.verification_notes
+                    }
+                elif fact_check_result.is_accurate:
+                    logger.info(f"✅ [FACT_CHECKER] Response verified as accurate for user {request.user_id}")
+                    ai_response.fact_check_info = None
+                else:
+                    logger.warning(f"⚠️ [FACT_CHECKER] Fact checking failed, using original response for user {request.user_id}")
+                    ai_response.fact_check_info = None
                 
                 # Format response for SMS
                 formatted_response = self._format_for_sms(
@@ -667,6 +694,15 @@ class QueueProcessor:
                 provider_status=ai_response.metadata.get("provider_status", "healthy")
             )
             
+            # Add fact check correction flag and details if available
+            fact_check_info = getattr(ai_response, 'fact_check_info', None)
+            if fact_check_info:
+                ai_metadata.fact_check_correction = True
+                ai_metadata.fact_check_details = fact_check_info
+            else:
+                ai_metadata.fact_check_correction = False
+                ai_metadata.fact_check_details = None
+            
             # Create AI query document
             ai_query_doc = AIQuery(
                 user_id=request.user_id,
@@ -704,9 +740,9 @@ class QueueProcessor:
             logger.info(f"⏰ [TIMEOUT] Timeout reached for {request.phone_number}, sending working message")
             
             # Send working message (FREE - system feedback)
-            working_msg = "Just a few moments. I'm working on this."
+            working_msg = "Working on your request..."
             if request.detected_language == "sw":
-                working_msg = "Samahani, ninafanya kazi..."
+                working_msg = "Ninafanya kazi na ombi lako..."
             
             await self._send_free_sms_response(
                 request.phone_number,

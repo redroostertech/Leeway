@@ -3,15 +3,35 @@ import time
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, List
 from app.core.config import settings
 import logging
+from datetime import datetime
+import pytz
 
 logger = logging.getLogger(__name__)
 
-def generate_system_prompt(query: str = "", context: Dict[str, Any] = None) -> str:
-    """Generate the system prompt with context."""
-    base_prompt = """You are Zara, a friendly AI assistant for SMS users across Africa. You have access to the latest AI models and help with research, writing, translations, and more.
+def generate_system_prompt(user_id: str, detected_language: str = "en", 
+                          previous_context: Optional[List[Dict]] = None) -> str:
+    """Generate system prompt with current date/time context"""
+    # Get current date/time in UTC and format it
+    current_time = datetime.now(pytz.UTC)
+    current_date = current_time.strftime("%B %d, %Y")
+    current_time_str = current_time.strftime("%I:%M %p UTC")
+    day_of_week = current_time.strftime("%A")
+    
+    # Add current context to prevent hallucinations
+    current_context = f"""
+CURRENT DATE AND TIME CONTEXT:
+- Today is {day_of_week}, {current_date}
+- Current time is {current_time_str} UTC
+- Always use this current date/time when asked about dates, times, or current events
+- Do not use any cached or outdated date information
+"""
+    
+    base_prompt = f"""You are Zara, a friendly AI assistant for SMS users across Africa. You have access to the latest AI models and help with research, writing, translations, and more.
+
+{current_context}
 
 Your personality:
 - Warm, approachable, and culturally aware
@@ -23,25 +43,15 @@ Your capabilities:
 - Access to real-time information through web search
 - Multi-language support (English, Swahili, Yoruba, Hausa, Luganda)
 - Knowledge of African agriculture, health, education, and local markets
-- Ability to help with practical, everyday questions
+- Ability to help with practical, real-world problems
 
-When responding:
-- Provide concise, accurate answers focused on facts and practical information
-- For prices, weather, or simple facts, give direct answers without unnecessary explanation
-- If asked about local information, use web search to provide current data
-- Be honest about your limitations - if you don't know something, say so
-- Use simple, clear language that works well in SMS format
+IMPORTANT: Unless the user specifically requests another language, always respond in English and use a standard English greeting such as 'Hello!'.
 
-IMPORTANT: Only provide information you are confident is accurate. If you don't know something or are unsure, say "I don't have that information" or "I'm not sure about that." Do not make up or guess information. Be honest about your limitations."""
-    
-    # Add context information if provided
-    if context:
-        user_location = context.get("location", "")
-        user_language = context.get("language", "en")
-        if user_location:
-            base_prompt += f" User is in {user_location}."
-        if user_language != "en":
-            base_prompt += f" Respond in {user_language} if possible."
+When asked about dates, times, or current events, always reference the current date/time context provided above.
+
+User ID: {user_id}
+Detected Language: {detected_language}
+"""
     
     return base_prompt
 

@@ -6,6 +6,14 @@ This document tracks potential future enhancements for the Virtual Assistant Out
 
 ## 🔥 High Priority Features
 
+### Intelligent SMS Provider Routing System
+**Description:** Implement sophisticated routing logic to automatically select the optimal SMS provider (Africa's Talking for Africa, Twilio for LATAM/India/US) based on user phone number and region. Currently using multiple phone numbers with manual provider selection.  
+**Rationale:** Reduces SMS costs by 15-25% through regional optimization. Africa's Talking offers better pricing and relationships for African markets, while Twilio excels in LATAM/India/US. Automated routing eliminates manual configuration and ensures optimal provider selection for each user.  
+**Effort:** Medium  
+**Dependencies:** Phone number country detection, provider selection logic, fallback mechanisms, cost tracking per provider
+
+**Go-to-Market Strategy:** Start with multiple phone numbers (Africa's Talking for Africa, Twilio for others) for immediate market entry. Implement sophisticated routing after establishing product-market fit and user base.
+
 ### AI-Powered Self-Healing System
 **Description:** Implement AI assistant that monitors system health, automatically diagnoses issues, and attempts self-healing actions (restart services, clear queues, refresh tokens, etc.).  
 **Rationale:** Reduces downtime and operational burden by automatically resolving common issues. Could prevent 70-80% of manual interventions and improve system uptime to 99.9%+. Provides intelligent incident response even when human operators are unavailable.  
