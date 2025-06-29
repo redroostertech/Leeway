@@ -551,53 +551,9 @@ class QueueProcessor:
     
     def _format_for_sms(self, content: str, language: str = "en") -> str:
         """Format AI response for SMS constraints."""
-        # SMS limit (allow for some provider overhead)
-        max_length = 155
-        
-        if len(content) <= max_length:
-            return content
-        
-        # Truncate intelligently at sentence or word boundaries
-        if '. ' in content:
-            sentences = content.split('. ')
-            result = sentences[0]
-            for sentence in sentences[1:]:
-                if len(result + '. ' + sentence) <= max_length:
-                    result += '. ' + sentence
-                else:
-                    break
-            
-            # Add period if not present
-            if not result.endswith('.'):
-                result += '.'
-            
-            # Add continuation indicator
-            if len(result) < len(content):
-                if language == "sw":
-                    result = result.rstrip('.') + "... (Tuma 'MORE' kwa maelezo zaidi)"
-                else:
-                    result = result.rstrip('.') + "... (Text 'MORE' for details)"
-                
-                # Check if it still fits
-                if len(result) > max_length:
-                    result = content[:max_length-3] + "..."
-            
-            return result
-        else:
-            # No sentences, truncate at word boundary
-            words = content.split()
-            result = ""
-            
-            for word in words:
-                if len(result + " " + word) <= max_length - 3:  # Leave room for "..."
-                    result += (" " + word) if result else word
-                else:
-                    break
-            
-            if len(result) < len(content):
-                result += "..."
-            
-            return result
+        # Return content as-is without truncation
+        # Character limits can be controlled via environment variables in the future
+        return content
     
     async def enqueue_ai_request(self, request: AIProcessingRequest):
         """Enqueue an AI processing request."""
