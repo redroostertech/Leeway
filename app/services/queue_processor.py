@@ -26,6 +26,8 @@ from ..services.auth_service import auth_service
 from ..services.credit_calculator import credit_calculator
 from ..services.memory_manager import MemoryContext
 from app.services.fact_checker_agent import fact_checker, FactCheckResult
+from app.services.regional_detector import regional_detector
+from app.services.provider_health import provider_health_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -201,13 +203,19 @@ class QueueProcessor:
                     self._send_working_message_if_needed(request, 3.0)  # 3.0 seconds timeout
                 )
                 
-                # Estimate credits needed for the query
-                credit_calc = await credit_calculator.calculate_credits_needed(
+                # Estimate credits needed for the query with regional pricing
+                credit_calc = await credit_calculator.calculate_regional_credits(
                     text=request.normalized_message,
+                    phone_number=request.phone_number,
                     provider=request.provider,
                     language=request.detected_language
                 )
                 credits_needed = credit_calc["credits_needed"]
+                final_cost = credit_calc.get("final_cost_usd", 0.0)
+                region = credit_calc.get("region", "global")
+                
+                logger.info(f"🌍 [QUEUE] Regional credit calculation: {credits_needed} credits, "
+                           f"region: {region}, cost: ${final_cost:.4f}")
                 
                 # Check if user can afford the query
                 if not await cost_tracker.can_user_afford_credits(request.user_id, credits_needed):
@@ -229,14 +237,26 @@ class QueueProcessor:
                     self._clear_active_request(request.phone_number)
                     return
                 
-                # Process through AI router with context
+                # Process through AI router with regional optimization
                 ai_context = self._build_ai_context(request)
                 
-                ai_response = await ai_router.process_with_fallback(
+                # Use regional AI routing
+                ai_response = await ai_router.process_with_regional_optimization(
                     query=request.normalized_message,
                     user_id=request.user_id,
                     phone_number=request.phone_number,
                     context=ai_context
+                )
+                
+                # Record query result for health monitoring
+                query_type = request.classification_result.get("query_type", "general")
+                await provider_health_monitor.record_query_result(
+                    provider=ai_response.provider,
+                    region=region,
+                    success=not bool(ai_response.error),
+                    cost=ai_response.cost or 0.0,
+                    latency=ai_response.latency_ms or 0.0,
+                    query_type=query_type
                 )
                 
                 # Cancel timeout task since processing is complete
@@ -250,30 +270,34 @@ class QueueProcessor:
                     ai_response.error = None  # Clear the error
                 
                 # FACT CHECKING: Verify AI response for factual accuracy
-                logger.info(f"🔍 [FACT_CHECKER] Starting fact check for user {request.user_id}")
-                fact_check_result = await fact_checker.check_response(
-                    original_response=ai_response.content,
-                    user_query=request.original_message,
-                    user_id=request.user_id
-                )
+                # DISABLED: Commented out to skip fact checking while keeping code intact
+                # logger.info(f"🔍 [FACT_CHECKER] Starting fact check for user {request.user_id}")
+                # fact_check_result = await fact_checker.check_response(
+                #     original_response=ai_response.content,
+                #     user_query=request.original_message,
+                #     user_id=request.user_id
+                # )
+                # 
+                # # Use corrected response if issues were found
+                # if not fact_check_result.is_accurate and fact_check_result.corrected_response:
+                #     logger.info(f"🔍 [FACT_CHECKER] Using corrected response for user {request.user_id}")
+                #     logger.info(f"🔍 [FACT_CHECKER] Issues found: {fact_check_result.issues_found}")
+                #     ai_response.content = fact_check_result.corrected_response
+                #     ai_response.fact_check_info = {
+                #         "original_response": ai_response.content,
+                #         "corrected_response": fact_check_result.corrected_response,
+                #         "issues_found": fact_check_result.issues_found,
+                #         "verification_notes": fact_check_result.verification_notes
+                #     }
+                # elif fact_check_result.is_accurate:
+                #     logger.info(f"✅ [FACT_CHECKER] Response verified as accurate for user {request.user_id}")
+                #     ai_response.fact_check_info = None
+                # else:
+                #     logger.warning(f"⚠️ [FACT_CHECKER] Fact checking failed, using original response for user {request.user_id}")
+                #     ai_response.fact_check_info = None
                 
-                # Use corrected response if issues were found
-                if not fact_check_result.is_accurate and fact_check_result.corrected_response:
-                    logger.info(f"🔍 [FACT_CHECKER] Using corrected response for user {request.user_id}")
-                    logger.info(f"🔍 [FACT_CHECKER] Issues found: {fact_check_result.issues_found}")
-                    ai_response.content = fact_check_result.corrected_response
-                    ai_response.fact_check_info = {
-                        "original_response": ai_response.content,
-                        "corrected_response": fact_check_result.corrected_response,
-                        "issues_found": fact_check_result.issues_found,
-                        "verification_notes": fact_check_result.verification_notes
-                    }
-                elif fact_check_result.is_accurate:
-                    logger.info(f"✅ [FACT_CHECKER] Response verified as accurate for user {request.user_id}")
-                    ai_response.fact_check_info = None
-                else:
-                    logger.warning(f"⚠️ [FACT_CHECKER] Fact checking failed, using original response for user {request.user_id}")
-                    ai_response.fact_check_info = None
+                # Set fact check info to None since fact checking is disabled
+                ai_response.fact_check_info = None
                 
                 # Format response for SMS
                 formatted_response = self._format_for_sms(
@@ -417,6 +441,11 @@ class QueueProcessor:
             context["previous_message"] = request.previous_context.get("last_message")
             context["conversation_start"] = request.previous_context.get("conversation_start")
             context["interruption_context"] = request.previous_context
+        
+        # Add user context from context gathering
+        if request.user_context:
+            context["user_context"] = request.user_context
+            logger.info(f"🔄 [CONTEXT] Added user context to AI request: {request.user_context}")
         
         return context
     
@@ -570,6 +599,18 @@ class QueueProcessor:
     async def _track_analytics(self, request: AIProcessingRequest, ai_response, formatted_response: str):
         """Track analytics for the interaction."""
         try:
+            # Get regional information from credit calculation
+            credit_calc = await credit_calculator.calculate_regional_credits(
+                text=request.normalized_message,
+                phone_number=request.phone_number,
+                provider=ai_response.provider,
+                language=request.detected_language
+            )
+            
+            region = credit_calc.get("region", "global")
+            final_cost = credit_calc.get("final_cost_usd", 0.0)
+            user_tier = credit_calc.get("user_tier", "basic")
+            
             context = AnalyticsContext(
                 user_id=request.user_id,
                 phone_number=request.phone_number,
@@ -577,14 +618,29 @@ class QueueProcessor:
                 query=request.original_message,
                 response=formatted_response,
                 ai_provider=ai_response.provider,
-                cost=ai_response.cost or 0.0,
+                cost=final_cost,  # Use regional cost
                 latency_ms=ai_response.latency_ms or 0.0,
                 success=ai_response.success,
                 detected_language=request.detected_language,
-                query_intent="ai_query"
+                query_intent="ai_query",
+                region=region,  # Add regional information
+                user_tier=user_tier  # Add user tier information
             )
             
             await analytics_service.track_user_activity(context)
+            
+            # Track regional analytics specifically
+            await analytics_service.track_regional_query(
+                user_id=request.user_id,
+                phone_number=request.phone_number,
+                region=region,
+                query_type=request.classification_result.get("query_type", "general"),
+                ai_provider=ai_response.provider,
+                credits_used=credit_calc["credits_needed"],
+                cost_usd=final_cost,
+                success=ai_response.success,
+                response_time_ms=ai_response.latency_ms or 0.0
+            )
             
         except Exception as e:
             log_error(e, {"operation": "track_analytics", "user_id": request.user_id})

@@ -23,6 +23,7 @@ from .services.auth_service import auth_service
 from .services.queue_processor import queue_processor
 from .services.admin_service import test_task_service
 from .services.daily_reset_service import daily_reset_service
+from .tools.weather_service import weather_service
 
 
 # Startup and shutdown events
@@ -43,6 +44,14 @@ async def lifespan(app: FastAPI):
         
         # Initialize language service first (needed by others)
         await language_service.initialize()
+        
+        # Initialize weather service
+        try:
+            await weather_service.initialize()
+            logger.info("Weather service initialized")
+        except Exception as e:
+            logger.warning(f"Weather service initialization failed: {e}")
+            logger.warning("Weather tool calling will be disabled")
         
         # Initialize memory management
         await memory_manager.initialize()
@@ -93,6 +102,13 @@ async def lifespan(app: FastAPI):
         
         # Stop daily reset service
         await daily_reset_service.stop_consuming()
+        
+        # Cleanup weather service
+        try:
+            await weather_service.cleanup()
+            logger.info("Weather service cleaned up")
+        except Exception as e:
+            logger.warning(f"Weather service cleanup failed: {e}")
         
         # Cleanup tasks
         try:

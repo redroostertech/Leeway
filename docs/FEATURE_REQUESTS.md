@@ -38,9 +38,21 @@ This document tracks potential future enhancements for the Virtual Assistant Out
 **Effort:** Medium  
 **Dependencies:** Prometheus server, Grafana dashboards
 
+### Multi-Arm Bandit AI Provider Optimization
+**Description:** Implement machine learning algorithm to dynamically select optimal AI providers based on cost, quality, and user feedback. Balances exploration of different providers with exploitation of known best performers.  
+**Rationale:** Automatically optimizes AI provider selection for cost efficiency and quality. Can reduce AI costs by 20-40% while maintaining or improving response quality. Continuously adapts to changing provider performance and user preferences without manual intervention.  
+**Effort:** Large  
+**Dependencies:** ML framework integration, provider performance tracking, user feedback collection, A/B testing infrastructure, cost-quality scoring algorithm
+
 ---
 
 ## 🎯 Medium Priority Features
+
+### Geocoding API Integration
+**Description:** Integrate with [geocode.maps.co](https://geocode.maps.co/) API to enhance location-based services and improve city detection accuracy. This free geocoding service provides forward geocoding (address to coordinates) and reverse geocoding (coordinates to address) with generous limits (5,000 requests/day free).  
+**Rationale:** Improves time service accuracy by resolving ambiguous city names and providing precise timezone detection. Enables location-based features like local weather, business hours, and regional pricing. The free tier supports 1 request/second with 5,000 daily requests, making it cost-effective for most use cases.  
+**Effort:** Medium  
+**Dependencies:** API key registration, geocoding service integration, fallback mechanisms for rate limits, city name normalization
 
 ### Customer Response Sentiment Analysis
 **Description:** Analyze customer email responses to determine sentiment (positive, negative, interested, not interested).  

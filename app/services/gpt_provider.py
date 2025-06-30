@@ -24,7 +24,18 @@ class GPT4oProvider(BaseAIProvider):
         start_time = time.time()
         request_id = str(uuid.uuid4())
         
-        system_prompt = generate_system_prompt(query, context)
+        # Extract user context and other parameters from context
+        user_id = context.get("user_id", "unknown") if context else "unknown"
+        detected_language = context.get("detected_language", "en") if context else "en"
+        previous_context = context.get("previous_context") if context else None
+        user_context = context.get("user_context") if context else None
+        
+        system_prompt = generate_system_prompt(
+            user_id=user_id,
+            detected_language=detected_language,
+            previous_context=previous_context,
+            user_context=user_context
+        )
         
         try:
             # Use asyncio.wait_for to add timeout

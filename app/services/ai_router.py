@@ -19,6 +19,8 @@ from app.services.gemini_provider import GeminiFlashProvider
 from app.services.claude_provider import ClaudeSonnetProvider
 from app.services.gpt_provider import GPT4oProvider
 from app.services.message_classifier import MessageClassifier
+from app.services.regional_detector import regional_detector, Region
+from app.core.regional_config import RegionalPricing
 
 
 class QueryType(str, Enum):
@@ -215,6 +217,133 @@ class AIRouter:
             logger.error(f"❌ [ROUTER] Provider selection failed: {e}")
             healthy_providers = self._get_healthy_providers()
             return healthy_providers[0] if healthy_providers else list(self.providers.keys())[0]
+    
+    async def select_optimal_provider(
+        self, 
+        query: str, 
+        phone_number: str = None, 
+        context: Dict[str, Any] = None
+    ) -> str:
+        """Select optimal provider considering region and cost."""
+        
+        # Get region information
+        region = regional_detector.detect_region(phone_number) if phone_number else Region.GLOBAL
+        region_info = regional_detector.get_region_info(region)
+        
+        # Get query classification
+        query_type = await self.classifier.classify_query(query, phone_number)
+        
+        # Get healthy providers
+        healthy_providers = self._get_healthy_providers()
+        
+        logger.info(f"🌍 [ROUTER] Regional selection - Region: {region.value}, Query type: {query_type}")
+        
+        # Regional provider selection logic
+        if region == Region.AFRICA:
+            # Prefer Claude Sonnet for African users (better local knowledge)
+            if "claude-sonnet" in healthy_providers:
+                logger.info("🎯 [ROUTER] Selected Claude Sonnet for African region")
+                return "claude-sonnet"
+        
+        elif region == Region.INDIA:
+            # Prefer GPT-4o for Indian users (better English/technical)
+            if "gpt-4o" in healthy_providers:
+                logger.info("🎯 [ROUTER] Selected GPT-4o for Indian region")
+                return "gpt-4o"
+        
+        # Fallback to cost-optimized selection
+        return await self._select_cost_optimized_provider(
+            query_type, healthy_providers, region_info
+        )
+    
+    async def _select_cost_optimized_provider(
+        self, 
+        query_type: str, 
+        healthy_providers: List[str],
+        region_info: Dict[str, Any]
+    ) -> str:
+        """Select provider based on cost optimization."""
+        
+        # Cost-based provider ranking (USD per token)
+        provider_costs = {
+            "gemini-flash": 0.00005625,  # Cheapest
+            "claude-sonnet": 0.0027,     # Medium
+            "gpt-4o": 0.00225            # Most expensive
+        }
+        
+        # Filter by query type requirements
+        suitable_providers = []
+        for provider in healthy_providers:
+            if self._is_provider_suitable(query_type, provider):
+                suitable_providers.append(provider)
+        
+        if not suitable_providers:
+            suitable_providers = healthy_providers
+        
+        # Return cheapest suitable provider
+        selected_provider = min(suitable_providers, key=lambda p: provider_costs.get(p, float('inf')))
+        logger.info(f"💰 [ROUTER] Cost-optimized selection: {selected_provider}")
+        return selected_provider
+    
+    def _is_provider_suitable(self, query_type: str, provider: str) -> bool:
+        """Check if provider is suitable for query type."""
+        if query_type == "multilingual":
+            return provider in ["claude-sonnet", "gpt-4o"]
+        elif query_type == "complex_analysis":
+            return provider in ["gpt-4o", "claude-sonnet"]
+        else:
+            return True  # All providers suitable for simple queries
+    
+    async def process_with_regional_optimization(
+        self, 
+        query: str, 
+        user_id: str, 
+        phone_number: str = None, 
+        context: Dict[str, Any] = None
+    ) -> AIResponse:
+        """Process query with regional optimization."""
+        
+        logger.info(f"🌍 [ROUTER] Starting regional query processing")
+        
+        # Select optimal provider with regional consideration
+        provider_name = await self.select_optimal_provider(query, phone_number, context)
+        provider = self.providers[provider_name]
+        
+        logger.info(f"🎯 [ROUTER] Regionally optimized provider: {provider_name}")
+        
+        # Check cost limits
+        if not self.cost_tracker.can_afford_query(user_id, provider.cost_per_token):
+            return AIResponse(
+                content="",
+                provider=provider_name,
+                model="",
+                cost=0.0,
+                tokens_used=0,
+                error="Query would exceed cost limits"
+            )
+        
+        # Generate response
+        try:
+            response = await provider.generate_response(query, context)
+            
+            # Track success/failure
+            if not response.error:
+                self.provider_health[provider_name].record_success()
+            self.cost_tracker.record_query_cost(user_id, response.cost)
+            log_ai_query(query, provider_name, response.cost, response.latency_ms)
+            logger.info(f"✅ [ROUTER] {provider_name} succeeded with regional optimization")
+            return response
+        except Exception as e:
+            self.provider_health[provider_name].record_failure(str(e))
+            logger.error(f"❌ [ROUTER] {provider_name} exception: {e}")
+            return AIResponse(
+                content="",
+                provider=provider_name,
+                model="",
+                cost=0.0,
+                tokens_used=0,
+                error=f"Provider error: {str(e)}"
+            )
     
     async def process_query(self, query: str, user_id: str, phone_number: str = None, context: Dict[str, Any] = None) -> AIResponse:
         """Process query with optimal provider selection."""

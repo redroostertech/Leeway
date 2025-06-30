@@ -37,6 +37,8 @@ class AnalyticsContext:
     detected_language: str
     query_intent: str
     location: Optional[str] = None
+    region: Optional[str] = None
+    user_tier: Optional[str] = None
     timestamp: datetime = None
     
     def __post_init__(self):
@@ -261,6 +263,8 @@ class AnalyticsService:
         self.profile_collection = None
         self.system_collection = None
         self.audit_collection = None
+        self.analytics_collection = None
+        self.system_metrics_collection = None
         
         # Retention policies
         self.retention_policies = self._initialize_retention_policies()
@@ -273,11 +277,16 @@ class AnalyticsService:
             self.db_client = AsyncIOMotorClient(settings.database.mongodb_url)
             self.db = self.db_client.sms_ai_service
             
+            # Initialize Redis connection
+            self.redis_client = Redis.from_url(settings.database.redis_url)
+            
             # Initialize collections
             self.activity_collection = self.db.anonymized_activity
             self.profile_collection = self.db.user_behavior_profiles
             self.system_collection = self.db.system_analytics
             self.audit_collection = self.db.privacy_audit_log
+            self.analytics_collection = self.db.regional_analytics
+            self.system_metrics_collection = self.db.system_metrics
             
             # Create indexes
             await self._create_indexes()
@@ -389,23 +398,208 @@ class AnalyticsService:
     
     async def track_user_activity(self, context: AnalyticsContext) -> bool:
         """Track user activity with privacy compliance."""
-        if self.activity_collection is None:
-            await self.initialize()
-        
         try:
+            await self.ensure_initialized()
+            
             # Get user consent
             consent = await self.consent_manager.get_user_consent(context.user_id)
             if not consent:
-                # Create default consent (essential services only)
+                # Create default consent for new users
                 consent = await self.consent_manager.create_default_consent(
                     context.user_id, context.phone_number
                 )
             
-            # Check if analytics consent is given
-            if not self.consent_manager.has_consent(consent, ConsentLevel.ANALYTICS):
-                # Only track essential metrics
-                return await self._track_essential_activity(context)
+            # Always track essential activity (required for service operation)
+            await self._track_essential_activity(context)
             
+            # Track analytics only with consent
+            if self.consent_manager.has_consent(consent, ConsentLevel.ANALYTICS):
+                await self._track_analytics_activity(context)
+                await self._update_user_profile(context)
+            
+            # Log audit event
+            await self._log_audit_event(
+                user_id=context.user_id,
+                activity_type="user_activity",
+                consent_level="analytics" if self.consent_manager.has_consent(consent, ConsentLevel.ANALYTICS) else "essential",
+                timestamp=context.timestamp
+            )
+            
+            return True
+            
+        except Exception as e:
+            log_error(e, {"operation": "track_user_activity", "user_id": context.user_id})
+            return False
+    
+    async def track_regional_query(
+        self,
+        user_id: str,
+        phone_number: str,
+        region: str,
+        query_type: str,
+        ai_provider: str,
+        credits_used: float,
+        cost_usd: float,
+        success: bool,
+        response_time_ms: float
+    ):
+        """Track regional query analytics."""
+        try:
+            await self.ensure_initialized()
+            
+            analytics_data = {
+                "user_id": user_id,
+                "phone_number": phone_number,
+                "region": region,
+                "query_type": query_type,
+                "ai_provider": ai_provider,
+                "credits_used": credits_used,
+                "cost_usd": cost_usd,
+                "success": success,
+                "response_time_ms": response_time_ms,
+                "timestamp": datetime.now(timezone.utc),
+                "date": datetime.now(timezone.utc).date().isoformat()
+            }
+            
+            # Store in analytics database
+            await self._store_analytics(analytics_data)
+            
+            # Update real-time metrics
+            await self._update_realtime_metrics(analytics_data)
+            
+            logger.info(f"📊 [ANALYTICS] Tracked regional query: {region}, {query_type}, "
+                       f"provider: {ai_provider}, cost: ${cost_usd:.4f}")
+            
+        except Exception as e:
+            log_error(e, {"operation": "track_regional_query", "user_id": user_id})
+    
+    async def _store_analytics(self, analytics_data: Dict[str, Any]):
+        """Store analytics data in MongoDB."""
+        try:
+            await self.analytics_collection.insert_one(analytics_data)
+        except Exception as e:
+            logger.error(f"Failed to store analytics data: {e}")
+    
+    async def _update_realtime_metrics(self, analytics_data: Dict[str, Any]):
+        """Update real-time metrics in Redis."""
+        try:
+            # Update regional metrics
+            region_key = f"analytics:region:{analytics_data['region']}"
+            await self.redis_client.hincrby(region_key, "total_queries", 1)
+            await self.redis_client.hincrby(region_key, "total_credits", int(analytics_data['credits_used']))
+            await self.redis_client.hincrbyfloat(region_key, "total_cost", analytics_data['cost_usd'])
+            
+            # Update provider metrics
+            provider_key = f"analytics:provider:{analytics_data['ai_provider']}"
+            await self.redis_client.hincrby(provider_key, "total_queries", 1)
+            await self.redis_client.hincrby(provider_key, "success_count", 1 if analytics_data['success'] else 0)
+            
+            # Set expiry for real-time data (24 hours)
+            await self.redis_client.expire(region_key, 86400)
+            await self.redis_client.expire(provider_key, 86400)
+            
+        except Exception as e:
+            logger.error(f"Failed to update real-time metrics: {e}")
+    
+    async def get_regional_analytics(
+        self, 
+        region: str = None, 
+        date_from: str = None, 
+        date_to: str = None
+    ) -> Dict[str, Any]:
+        """Get regional analytics data."""
+        try:
+            await self.ensure_initialized()
+            
+            query = {}
+            if region:
+                query["region"] = region
+            if date_from:
+                query["date"] = {"$gte": date_from}
+            if date_to:
+                query["date"] = query.get("date", {})
+                query["date"]["$lte"] = date_to
+            
+            pipeline = [
+                {"$match": query},
+                {"$group": {
+                    "_id": {
+                        "region": "$region",
+                        "date": "$date",
+                        "ai_provider": "$ai_provider"
+                    },
+                    "total_queries": {"$sum": 1},
+                    "total_credits": {"$sum": "$credits_used"},
+                    "total_cost": {"$sum": "$cost_usd"},
+                    "avg_response_time": {"$avg": "$response_time_ms"},
+                    "success_rate": {"$avg": {"$cond": ["$success", 1, 0]}}
+                }},
+                {"$sort": {"_id.date": -1}}
+            ]
+            
+            results = await self.analytics_collection.aggregate(pipeline).to_list(length=None)
+            
+            return {
+                "success": True,
+                "data": results,
+                "summary": self._calculate_summary(results)
+            }
+            
+        except Exception as e:
+            log_error(e, {"operation": "get_regional_analytics"})
+            return {"success": False, "error": str(e)}
+    
+    def _calculate_summary(self, results: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Calculate summary statistics."""
+        
+        if not results:
+            return {}
+        
+        total_queries = sum(r["total_queries"] for r in results)
+        total_credits = sum(r["total_credits"] for r in results)
+        total_cost = sum(r["total_cost"] for r in results)
+        avg_response_time = sum(r["avg_response_time"] for r in results) / len(results)
+        avg_success_rate = sum(r["success_rate"] for r in results) / len(results)
+        
+        return {
+            "total_queries": total_queries,
+            "total_credits": total_credits,
+            "total_cost_usd": total_cost,
+            "avg_response_time_ms": avg_response_time,
+            "avg_success_rate": avg_success_rate
+        }
+    
+    async def _track_essential_activity(self, context: AnalyticsContext) -> bool:
+        """Track only essential activity metrics (no personal data)."""
+        try:
+            # Track basic system metrics without personal data
+            system_metrics = {
+                "timestamp": context.timestamp,
+                "activity_type": "sms_query",
+                "success": context.success,
+                "response_time_ms": context.latency_ms,
+                "ai_provider": context.ai_provider,
+                "cost": context.cost,
+                "language": context.detected_language,
+                "query_intent": context.query_intent
+            }
+            
+            # Add regional information if available
+            if hasattr(context, 'region'):
+                system_metrics["region"] = context.region
+            if hasattr(context, 'user_tier'):
+                system_metrics["user_tier"] = context.user_tier
+            
+            await self.system_metrics_collection.insert_one(system_metrics)
+            return True
+            
+        except Exception as e:
+            log_error(e, {"operation": "track_essential_activity"})
+            return False
+    
+    async def _track_analytics_activity(self, context: AnalyticsContext) -> bool:
+        """Track detailed analytics activity with user consent."""
+        try:
             # Create anonymized activity record
             activity = AnonymizedUserActivity(
                 user_hash=self.data_anonymizer.hash_identifier(context.user_id),
@@ -419,60 +613,18 @@ class AnalyticsService:
                 response_time_ms=context.latency_ms,
                 ai_provider_used=context.ai_provider,
                 cost_incurred=context.cost,
-                region=self.data_anonymizer.generalize_location(context.location),
-                country="KE" if context.location else None,
+                region=self.data_anonymizer.generalize_location(getattr(context, 'location', None)),
+                country="KE" if getattr(context, 'location', None) else None,
                 tags=[context.query_intent, context.detected_language],
                 importance_score=0.5
             )
             
             # Store activity
             await self.activity_collection.insert_one(activity.dict())
-            
-            # Update user behavior profile
-            await self._update_user_profile(context)
-            
-            # Log audit event
-            await self._log_audit_event(
-                event_type="activity_tracked",
-                actor_type="user",
-                actor_id=context.user_id,
-                data_type="user_activity",
-                data_classification=DataClassification.ANONYMIZED,
-                action="track",
-                action_result="success",
-                legal_basis="consent",
-                consent_level=ConsentLevel.ANALYTICS
-            )
-            
             return True
             
         except Exception as e:
-            log_error(e, {"operation": "track_activity", "user_id": context.user_id})
-            return False
-    
-    async def _track_essential_activity(self, context: AnalyticsContext) -> bool:
-        """Track only essential activity metrics (no personal data)."""
-        try:
-            # Only track system-level metrics for users without analytics consent
-            essential_activity = AnonymizedUserActivity(
-                user_hash=self.data_anonymizer.hash_identifier(context.user_id),
-                session_hash=self.data_anonymizer.hash_identifier(context.session_id),
-                activity_type="sms_query",
-                activity_category="essential",
-                timestamp=context.timestamp,
-                response_success=context.success,
-                response_time_ms=context.latency_ms,
-                ai_provider_used=context.ai_provider,
-                cost_incurred=context.cost,
-                data_classification=DataClassification.ANONYMIZED,
-                retention_policy=RetentionPolicy.SHORT_TERM
-            )
-            
-            await self.activity_collection.insert_one(essential_activity.dict())
-            return True
-            
-        except Exception as e:
-            log_error(e, {"operation": "track_essential_activity", "user_id": context.user_id})
+            log_error(e, {"operation": "track_analytics_activity"})
             return False
     
     async def _update_user_profile(self, context: AnalyticsContext):
@@ -642,12 +794,25 @@ class AnalyticsService:
             return None
     
     async def _log_audit_event(self, **kwargs):
-        """Log privacy audit event."""
+        """Log audit event for privacy compliance."""
         try:
-            audit_event = PrivacyAuditLog(**kwargs)
-            await self.audit_collection.insert_one(audit_event.dict())
+            audit_event = {
+                "event_timestamp": datetime.now(timezone.utc),
+                "actor_type": kwargs.get("actor_type", "user"),
+                "actor_id": kwargs.get("user_id", "unknown"),
+                "data_type": kwargs.get("activity_type", "user_activity"),
+                "data_classification": DataClassification.ANONYMIZED,
+                "action": "track",
+                "action_result": "success",
+                "legal_basis": "consent",
+                "consent_level": kwargs.get("consent_level", "essential"),
+                "timestamp": kwargs.get("timestamp", datetime.now(timezone.utc))
+            }
+            
+            await self.audit_collection.insert_one(audit_event)
+            
         except Exception as e:
-            log_error(e, {"operation": "log_audit_event"})
+            logger.error(f"Failed to log audit event: {e}")
     
     async def cleanup_expired_data(self):
         """Clean up expired data based on retention policies."""

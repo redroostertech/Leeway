@@ -8,6 +8,8 @@ from typing import Dict, Any, Optional
 from app.core.config import settings
 from app.core.logging import logger
 from app.services.cost_agent import cost_agent
+from app.services.regional_detector import regional_detector, Region
+from app.core.regional_config import RegionalPricing
 
 
 class CreditCalculator:
@@ -59,6 +61,96 @@ class CreditCalculator:
             # Fallback to basic calculation
             return self._fallback_calculation(text, provider)
     
+    async def calculate_regional_credits(
+        self, 
+        text: str, 
+        phone_number: str,
+        provider: str, 
+        language: str = "en",
+        context: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Calculate credits with regional pricing.
+        
+        Args:
+            text: User's query text
+            phone_number: User's phone number for region detection
+            provider: AI provider being used
+            language: Language of the query
+            context: Additional context for analysis
+            
+        Returns:
+            Dict with regional credit calculation details
+        """
+        try:
+            # Detect region from phone number
+            region = regional_detector.detect_region(phone_number)
+            region_info = regional_detector.get_region_info(region)
+            
+            # Get base credit calculation
+            base_calculation = await self.calculate_credits_needed(
+                text=text,
+                provider=provider,
+                language=language,
+                context=context
+            )
+            
+            # Determine user tier (basic/premium)
+            user_tier = self._determine_user_tier(phone_number)
+            
+            # Apply regional pricing
+            regional_price = RegionalPricing.get_pricing(region, user_tier)
+            
+            # Calculate final cost
+            final_cost = base_calculation["credits_needed"] * regional_price
+            
+            # Add regional information to calculation
+            regional_calculation = {
+                **base_calculation,
+                "region": region.value if isinstance(region, Region) else region,
+                "regional_price_per_credit": regional_price,
+                "final_cost_usd": final_cost,
+                "user_tier": user_tier,
+                "region_info": region_info,
+                "calculation_method": "regional_ai_powered_analysis"
+            }
+            
+            logger.info(f"Regional credit calculation: {regional_calculation['credits_needed']} credits, "
+                       f"region: {region.value}, tier: {user_tier}, cost: ${final_cost:.4f}")
+            
+            return regional_calculation
+            
+        except Exception as e:
+            logger.error(f"Error in regional credit calculation: {e}")
+            # Fallback to basic calculation with global pricing
+            fallback = self._fallback_calculation(text, provider)
+            fallback.update({
+                "region": "global",
+                "regional_price_per_credit": RegionalPricing.get_pricing("global", "basic"),
+                "final_cost_usd": fallback["usd_equivalent"],
+                "user_tier": "basic",
+                "calculation_method": "regional_fallback_heuristics",
+                "error": f"Regional calculation failed: {str(e)}"
+            })
+            return fallback
+    
+    def _determine_user_tier(self, phone_number: str) -> str:
+        """
+        Determine user tier (basic/premium) based on usage patterns.
+        
+        TODO: Implement user tier logic based on usage history, payment history, etc.
+        For now, default to basic tier.
+        """
+        # TODO: Implement user tier logic based on:
+        # - Usage history (number of queries per day/week)
+        # - Payment history (has made payments)
+        # - Account age
+        # - Query complexity patterns
+        # - User preferences
+        
+        # For now, default to basic tier
+        return "basic"
+    
     def _fallback_calculation(self, text: str, provider: str) -> Dict[str, Any]:
         """Fallback calculation when AI analysis fails."""
         # Simple fallback based on provider and text length
@@ -105,6 +197,28 @@ class CreditCalculator:
                 return f"This query costs 1 credit."
             else:
                 return f"This query costs {credits} credits."
+    
+    def get_regional_credit_message(self, calculation: Dict[str, Any]) -> str:
+        """Generate a user-friendly message for regional credit calculation."""
+        credits = calculation["credits_needed"]
+        region = calculation.get("region", "global")
+        tier = calculation.get("user_tier", "basic")
+        cost = calculation.get("final_cost_usd", 0)
+        
+        if credits == 1:
+            base_msg = f"This query costs 1 credit"
+        else:
+            base_msg = f"This query costs {credits} credits"
+        
+        # Add regional information if available
+        if region != "global":
+            base_msg += f" ({region.upper()} pricing)"
+        
+        # Add cost information
+        if cost > 0:
+            base_msg += f" - ${cost:.4f}"
+        
+        return base_msg
     
     async def get_credits_remaining_message(self, user_id: str, credits_used: int = 0) -> str:
         """Generate message showing remaining credits."""

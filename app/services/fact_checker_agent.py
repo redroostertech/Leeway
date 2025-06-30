@@ -14,8 +14,8 @@ import re
 from dataclasses import dataclass
 import json
 
-from app.services.base_provider import BaseProvider
-from app.services.gpt_provider import GPTProvider
+from app.services.base_provider import BaseAIProvider
+from app.services.gpt_provider import GPT4oProvider
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ class FactCheckerAgent:
     """AI Agent specialized in LLM-based fact-checking and verification"""
     
     def __init__(self):
-        self.provider = GPTProvider()  # Use GPT for fact-checking
+        self.provider = GPT4oProvider()  # Use GPT for fact-checking
     
     async def check_response(self, original_response: str, user_query: str, user_id: str) -> FactCheckResult:
         """
@@ -55,15 +55,24 @@ AI Response:
 Your reply must be a single line of valid JSON as described above.
 '''
         try:
+            # Create context dictionary with the required parameters
+            context = {
+                "user_id": "fact_checker",
+                "detected_language": "en",
+                "previous_context": None
+            }
+            
             llm_output = await self.provider.generate_response(
-                user_id="fact_checker",
-                message=prompt,
-                detected_language="en",
-                previous_context=None
+                query=prompt,
+                context=context
             )
+            
+            # Extract content from AIResponse
+            content = llm_output.content if hasattr(llm_output, 'content') else str(llm_output)
+            
             # Try to parse the LLM output as JSON
             try:
-                result = json.loads(llm_output.strip())
+                result = json.loads(content.strip())
                 is_accurate = result.get("is_accurate", True)
                 corrected_response = result.get("corrected_response")
                 issues_found = result.get("issues_found", [])
@@ -75,7 +84,7 @@ Your reply must be a single line of valid JSON as described above.
                     verification_notes="LLM-based fact check"
                 )
             except Exception as parse_err:
-                logger.error(f"[FACT_CHECKER] Failed to parse LLM output: {llm_output}")
+                logger.error(f"[FACT_CHECKER] Failed to parse LLM output: {content}")
                 return FactCheckResult(
                     is_accurate=True,
                     confidence=0.5,

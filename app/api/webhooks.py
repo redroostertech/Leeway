@@ -29,6 +29,7 @@ from ..services.consent_service import sms_consent_service
 from ..services.message_classifier import message_classifier, NextAction
 from ..services.queue_processor import queue_processor, AIProcessingRequest
 from ..services.websocket_manager import websocket_manager
+from ..services.context_gathering_service import context_gathering_service
 from .dependencies import get_current_user
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -324,6 +325,73 @@ class SMSProcessor:
                     "classification": classification_result.__dict__
                 }
             
+            elif classification_result.next_action == NextAction.CONTEXT_GATHERING:
+                # Handle context gathering - start or continue multi-step conversation
+                logger.info(f"🔄 [CONTEXT] Processing context gathering for {phone_number}: {message_content}")
+                
+                # Initialize context gathering service if needed
+                if not hasattr(context_gathering_service, 'initialized'):
+                    await context_gathering_service.initialize()
+                    context_gathering_service.initialized = True
+                
+                # Check if user is already in a context gathering conversation
+                if context_gathering_service.is_in_context_gathering(phone_number):
+                    # Process user's response to previous question
+                    is_complete, next_question, updated_context = context_gathering_service.process_user_response(
+                        phone_number, message_content
+                    )
+                    
+                    if is_complete:
+                        # Context gathering is complete, now process the original query with context
+                        context_msg = "Thanks! Now I can give you a better answer. Let me process your question..."
+                        if classification_result.detected_language == "sw":
+                            context_msg = "Asante! Sasa naweza kukupa jibu bora. Wacha nifanye kazi na swali lako..."
+                        
+                        await SMSProcessor._send_free_sms(phone_number, context_msg, provider, is_test_mode)
+                        
+                        # Process the original query with gathered context
+                        return await SMSProcessor._process_with_context(
+                            phone_number, message_content, provider, provider_data, 
+                            updated_context, classification_result
+                        )
+                    else:
+                        # Ask the next question
+                        await SMSProcessor._send_free_sms(phone_number, next_question, provider, is_test_mode)
+                        
+                        return {
+                            "success": True,
+                            "phone_number": phone_number,
+                            "message_type": "context_gathering_question",
+                            "response_sent": next_question,
+                            "classification": classification_result.__dict__,
+                            "context_gathering": True
+                        }
+                else:
+                    # Start new context gathering conversation
+                    user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+                    conversation = context_gathering_service.start_conversation(phone_number, user_id)
+                    
+                    # Get the first question
+                    first_question = context_gathering_service.get_next_question(phone_number)
+                    if first_question:
+                        await SMSProcessor._send_free_sms(phone_number, first_question.question, provider, is_test_mode)
+                        
+                        return {
+                            "success": True,
+                            "phone_number": phone_number,
+                            "message_type": "context_gathering_started",
+                            "response_sent": first_question.question,
+                            "classification": classification_result.__dict__,
+                            "context_gathering": True
+                        }
+                    else:
+                        # No questions available, fall back to regular processing
+                        logger.warning(f"⚠️ [CONTEXT] No context questions available for {phone_number}, falling back to regular processing")
+                        return await SMSProcessor._process_with_context(
+                            phone_number, message_content, provider, provider_data, 
+                            {}, classification_result
+                        )
+            
             else:  # UNSUPPORTED
                 # Handle unsupported messages (FREE - system feedback)
                 unsupported_msg = "Sorry, this type of message is not supported."
@@ -592,6 +660,102 @@ Respond:"""
         except Exception as e:
             logger.error(f"Error formatting memory response fallback: {e}")
             return "Error retrieving conversation history."
+    
+    @staticmethod
+    async def _process_with_context(phone_number: str, original_message: str, provider: str, 
+                                  provider_data: Dict[str, Any], user_context: Dict[str, Any], 
+                                  classification_result) -> Dict[str, Any]:
+        """Process a query with gathered user context."""
+        try:
+            # Create user ID
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
+            # Process language detection
+            language_analysis = await language_service.process_sms_text(original_message)
+            
+            # Use default provider for complexity check
+            provider_for_calc = provider if provider in ["claude-sonnet", "gemini-flash", "gpt-4o"] else "claude-sonnet"
+            from app.services.credit_calculator import credit_calculator
+            credit_calc = await credit_calculator.calculate_credits_needed(
+                text=original_message,
+                provider=provider_for_calc,
+                language=language_analysis["detected_language"]
+            )
+            credits_needed = credit_calc["credits_needed"]
+            
+            # Check user credits
+            user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
+            if not user_credit_ok:
+                # Calculate next reload time (next day at midnight UTC)
+                now = datetime.now(timezone.utc)
+                tomorrow = now + timedelta(days=1)
+                next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
+                reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                
+                credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
+                if classification_result.detected_language == "sw":
+                    credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                
+                await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, provider, provider_data.get("is_test_mode", False) if provider_data else False)
+                
+                return {
+                    "success": False,
+                    "phone_number": phone_number,
+                    "message_type": "credit_limit_reached",
+                    "response_sent": credit_limit_msg,
+                    "classification": classification_result.__dict__,
+                    "credits_needed": credits_needed
+                }
+            
+            # Create AI processing request with context
+            ai_request = AIProcessingRequest(
+                user_id=user_id,
+                phone_number=phone_number,
+                original_message=original_message,
+                normalized_message=language_analysis["normalized_text"],
+                detected_language=language_analysis["detected_language"],
+                provider=provider,
+                provider_data=provider_data or {},
+                classification_result=classification_result.__dict__,
+                timestamp=datetime.now(timezone.utc),
+                is_interruption=classification_result.is_interruption,
+                previous_context=classification_result.previous_context,
+                user_context=user_context  # Add gathered context
+            )
+            
+            # Enqueue AI processing request
+            await queue_processor.enqueue_ai_request(ai_request)
+            
+            return {
+                "success": True,
+                "phone_number": phone_number,
+                "message_type": "ai_processing_queued_with_context",
+                "classification": classification_result.__dict__,
+                "is_interruption": classification_result.is_interruption,
+                "credits_needed": credits_needed,
+                "user_context": user_context
+            }
+            
+        except Exception as e:
+            log_error(e, {
+                "operation": "process_with_context",
+                "phone": phone_number,
+                "provider": provider
+            })
+            
+            # Send error response
+            error_msg = "Sorry, something went wrong. Please try again."
+            try:
+                await SMSProcessor._send_free_sms(phone_number, error_msg, provider)
+            except:
+                pass
+            
+            return {
+                "success": False,
+                "error": str(e),
+                "phone_number": phone_number,
+                "original_message": original_message
+            }
 
 
 def verify_africas_talking_signature(request_body: bytes, signature: str) -> bool:
@@ -807,7 +971,6 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             
             logger.info(f"🚀 [WEBHOOK] About to enqueue AI request for {phone_number}")
             await queue_processor.enqueue_ai_request(ai_request)
-            logger.info(f"✅ [WEBHOOK] AI request enqueued for {phone_number}")
             
             return "SMS received successfully"
             
@@ -890,7 +1053,55 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             
             logger.info(f"🚀 [WEBHOOK] About to enqueue AI request for {phone_number}")
             await queue_processor.enqueue_ai_request(ai_request)
-            logger.info(f"✅ [WEBHOOK] AI request enqueued for {phone_number}")
+            
+            return "SMS received successfully"
+            
+        elif classification_result.next_action == NextAction.MEMORY_QUERY:
+            # Handle memory queries - retrieve previous conversation history
+            logger.info(f"🔍 [MEMORY] Processing memory query for {phone_number}: {message_content}")
+            
+            # Send immediate "Searching..." response (FREE - system feedback)
+            searching_msg = "Searching your conversation history..."
+            if classification_result.detected_language == "sw":
+                searching_msg = "Ninafanya tafiti katika historia ya mazungumzo yako..."
+            
+            await SMSProcessor._send_free_sms(phone_number, searching_msg, "africas_talking", is_test_mode)
+            
+            # Retrieve conversation history from memory
+            try:
+                # Initialize memory manager if needed
+                if not memory_manager.initialized:
+                    await memory_manager.initialize()
+                
+                # Get user's conversation history
+                history = await memory_manager.episodic_memory.get_user_history(user_id, limit=5)
+                
+                if history:
+                    # Format the history for the user
+                    memory_response = await SMSProcessor._synthesize_memory_response(message_content, history, classification_result.detected_language)
+                    
+                    await SMSProcessor._send_free_sms(phone_number, memory_response, "africas_talking", is_test_mode)
+                    
+                    logger.info(f"✅ [MEMORY] Memory query processed for {phone_number}: {len(history)} items found")
+                else:
+                    # No history found
+                    no_history_msg = "I don't have any previous conversation history to share with you yet."
+                    if classification_result.detected_language == "sw":
+                        no_history_msg = "Sina historia ya mazungumzo ya awali ya kushiriki na wewe bado."
+                    
+                    await SMSProcessor._send_free_sms(phone_number, no_history_msg, "africas_talking", is_test_mode)
+                    
+                    logger.info(f"ℹ️ [MEMORY] No history found for {phone_number}")
+                
+            except Exception as memory_error:
+                logger.error(f"❌ [MEMORY] Error processing memory query for {phone_number}: {memory_error}")
+                
+                # Send error response
+                memory_error_msg = "Sorry, I couldn't retrieve your conversation history. Please try again."
+                if classification_result.detected_language == "sw":
+                    memory_error_msg = "Samahani, sikuweza kupata historia ya mazungumzo yako. Tafadhali jaribu tena."
+                
+                await SMSProcessor._send_free_sms(phone_number, memory_error_msg, "africas_talking", is_test_mode)
             
             return "SMS received successfully"
             

@@ -52,6 +52,7 @@ class AIProviderSettings(BaseSettings):
     gemini_api_key: Optional[str] = Field(None, env="GEMINI_API_KEY")
     claude_api_key: Optional[str] = Field(None, env="CLAUDE_API_KEY")
     openai_api_key: Optional[str] = Field(None, env="OPENAI_API_KEY")
+    weather_api_key: Optional[str] = Field(None, env="WEATHER_API_KEY")  # WeatherAPI.com key from .env (WEATHER_API_KEY)
     
     # ChromaDB
     chroma_host: str = Field("chroma", env="CHROMA_HOST")
@@ -79,7 +80,7 @@ class AIProviderSettings(BaseSettings):
     claude_sonnet_cost: float = Field(0.00300, env="CLAUDE_SONNET_COST")  # Higher cost for web search
     gpt_4o_cost: float = Field(0.00500, env="GPT_4O_COST")  # Higher cost for web search
     
-    @field_validator("gemini_api_key", "claude_api_key", "openai_api_key")
+    @field_validator("gemini_api_key", "claude_api_key", "openai_api_key", "weather_api_key")
     @classmethod
     def validate_api_keys(cls, v):
         if v is None:

@@ -248,6 +248,8 @@ class AIMetaData(BaseModel):
     cache_hit: bool = Field(False, description="Whether response came from cache")
     rate_limit_status: Optional[str] = Field(None, description="Rate limit status")
     provider_status: Optional[str] = Field(None, description="Provider health status")
+    fact_check_correction: bool = Field(False, description="Whether fact checking corrected the response")
+    fact_check_details: Optional[Dict[str, Any]] = Field(None, description="Fact checking details and corrections")
 
 
 class AIQuery(BaseModelWithId):
@@ -481,6 +483,7 @@ class AIProcessingRequest:
     timestamp: datetime
     is_interruption: bool = False
     previous_context: Optional[Dict[str, Any]] = None
+    user_context: Optional[Dict[str, Any]] = None  # User context from context gathering
     task_id: Optional[str] = None  # Added for test mode tracking
 
 

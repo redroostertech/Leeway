@@ -26,6 +26,7 @@ class NextAction(str, Enum):
     INTERRUPTION = "interruption"  # New action for message interruptions
     MEMORY_QUERY = "memory_query"  # New action for memory/previous conversation queries
     INTRODUCTION = "introduction"  # New action for onboarding/welcome/intro requests
+    CONTEXT_GATHERING = "context_gathering"  # New action for multi-step reasoning and context collection
 
 
 @dataclass
@@ -75,6 +76,7 @@ CLASSIFICATION GUIDELINES:
 7. INTERRUPTION: Messages sent while another conversation is active
 8. MEMORY_QUERY: Questions about previous conversations, asking what was said before, requesting conversation history, etc.
 9. INTRODUCTION: Requests for an introduction, onboarding, or "who are you" type questions, or when a new user first messages the system.
+10. CONTEXT_GATHERING: Messages that need additional context to provide better responses (timezone, location, preferences, etc.)
 
 FEW-SHOT EXAMPLES:
 
@@ -86,6 +88,15 @@ INTRODUCTION EXAMPLES:
 - "Hi, I'm new here" → INTRODUCTION
 - "Who is Zara?" → INTRODUCTION
 - "What is this service?" → INTRODUCTION
+
+CONTEXT_GATHERING EXAMPLES:
+- "What's the weather?" → CONTEXT_GATHERING (needs location)
+- "What time is it?" → CONTEXT_GATHERING (needs timezone)
+- "When is the best time to plant maize?" → CONTEXT_GATHERING (needs location/region)
+- "What are the current market prices?" → CONTEXT_GATHERING (needs location/market)
+- "How's the traffic?" → CONTEXT_GATHERING (needs location)
+- "What's happening in the news?" → CONTEXT_GATHERING (needs country/region)
+- "What are the business hours?" → CONTEXT_GATHERING (needs location/timezone)
 
 MEMORY QUERY EXAMPLES:
 - "What was the last question I asked?" → MEMORY_QUERY
@@ -114,14 +125,15 @@ SPAM EXAMPLES:
 - "winner" → SPAM
 
 STANDARD AI EXAMPLES:
-- "What's the weather?" → PROCESS_AI
 - "How do I grow tomatoes?" → PROCESS_AI
 - "Translate hello to Spanish" → PROCESS_AI
 - "What is the capital of Kenya?" → PROCESS_AI
+- "Explain photosynthesis" → PROCESS_AI
+- "How to make bread" → PROCESS_AI
 
 Guidelines:
-- "message": Should describe the action or classification taken (e.g., "AI processing required", "Memory query detected").
-- "summary": A brief summary of the classification (e.g., "Standard AI query", "Memory/previous conversation request").
+- "message": Should describe the action or classification taken (e.g., "AI processing required", "Context gathering needed").
+- "summary": A brief summary of the classification (e.g., "Standard AI query", "Needs location context").
 - "confidence": A score between 0.1 and 1.0 indicating how confident you are in this classification.
 
 SMS Message to classify: "{message}"

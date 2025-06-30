@@ -7,32 +7,45 @@ from typing import Any, Dict, Optional, List
 from app.core.config import settings
 import logging
 from datetime import datetime
-import pytz
 
 logger = logging.getLogger(__name__)
 
 def generate_system_prompt(user_id: str, detected_language: str = "en", 
-                          previous_context: Optional[List[Dict]] = None) -> str:
-    """Generate system prompt with current date/time context"""
-    # Get current date/time in UTC and format it
-    current_time = datetime.now(pytz.UTC)
-    current_date = current_time.strftime("%B %d, %Y")
-    current_time_str = current_time.strftime("%I:%M %p UTC")
-    day_of_week = current_time.strftime("%A")
+                          previous_context: Optional[List[Dict]] = None,
+                          user_context: Optional[Dict[str, Any]] = None) -> str:
+    """Generate system prompt with user context for personalized responses"""
     
-    # Add current context to prevent hallucinations
-    current_context = f"""
-CURRENT DATE AND TIME CONTEXT:
-- Today is {day_of_week}, {current_date}
-- Current time is {current_time_str} UTC
-- Always use this current date/time when asked about dates, times, or current events
-- Do not use any cached or outdated date information
+    # Build context-aware prompt
+    context_info = ""
+    if user_context:
+        context_parts = []
+        
+        if user_context.get("timezone"):
+            context_parts.append(f"User's timezone: {user_context['timezone']}")
+        
+        if user_context.get("country"):
+            context_parts.append(f"User's country: {user_context['country']}")
+        
+        if user_context.get("weather_location"):
+            context_parts.append(f"User's location for weather: {user_context['weather_location']}")
+        
+        if user_context.get("agriculture_region"):
+            context_parts.append(f"User's farming type: {user_context['agriculture_region']}")
+        
+        if user_context.get("language_preference"):
+            context_parts.append(f"User's language preference: {user_context['language_preference']}")
+        
+        if context_parts:
+            context_info = f"""
+USER CONTEXT:
+{chr(10).join(f"- {part}" for part in context_parts)}
+
+Use this context to provide more relevant and personalized responses. When asked about time, weather, local information, or farming advice, use the user's specific context.
 """
     
     base_prompt = f"""You are Zara, a friendly AI assistant for SMS users across Africa. You have access to the latest AI models and help with research, writing, translations, and more.
 
-{current_context}
-
+{context_info}
 Your personality:
 - Warm, approachable, and culturally aware
 - Speak in a conversational, helpful tone
@@ -46,8 +59,6 @@ Your capabilities:
 - Ability to help with practical, real-world problems
 
 IMPORTANT: Unless the user specifically requests another language, always respond in English and use a standard English greeting such as 'Hello!'.
-
-When asked about dates, times, or current events, always reference the current date/time context provided above.
 
 User ID: {user_id}
 Detected Language: {detected_language}
