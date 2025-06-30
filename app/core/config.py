@@ -134,11 +134,45 @@ class MemorySettings(BaseSettings):
     model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
 
 
+class AfricasTalkingSettings(BaseSettings):
+    """Africa's Talking configuration for SMS and USSD payments."""
+    
+    # API Credentials
+    username: str = Field("sandbox", env="AFRICAS_TALKING_USERNAME")
+    api_key: Optional[str] = Field(None, env="AFRICAS_TALKING_API_KEY")
+    environment: str = Field("sandbox", env="AFRICASTALKING_ENVIRONMENT")
+    
+    # M-Pesa Configuration
+    mpesa_shortcode: str = Field("174379", env="MPESA_SHORTCODE")
+    mpesa_passkey: Optional[str] = Field(None, env="MPESA_PASSKEY")
+    mpesa_business_shortcode: str = Field("174379", env="MPESA_BUSINESS_SHORTCODE")
+    
+    # Webhook URLs
+    payment_webhook_url: str = Field("http://localhost:1738/api/webhooks/payment/africastalking", env="PAYMENT_WEBHOOK_URL")
+    sms_webhook_url: str = Field("http://localhost:1738/api/webhooks/sms/at", env="SMS_WEBHOOK_URL")
+    
+    # Payment Settings
+    payment_enabled: bool = Field(True, env="PAYMENT_ENABLED")
+    payment_confirmation_timeout: int = Field(300, env="PAYMENT_CONFIRMATION_TIMEOUT")
+    payment_retry_attempts: int = Field(3, env="PAYMENT_RETRY_ATTEMPTS")
+    
+    model_config = {"env_file": ".env", "extra": "ignore", "case_sensitive": False}
+
+
 class PaymentSettings(BaseSettings):
     """Payment integration configuration settings."""
     
-    # M-Pesa
-    mpesa_consumer_key: str = Field(..., env="MPESA_CONSUMER_KEY")
+    # M-Pesa (Direct Integration)
+    mpesa_api_key: str = Field(..., env="MPESA_API_KEY")
+    mpesa_host: str = Field("uat.openapi.m-pesa.com", env="MPESA_HOST")
+    mpesa_port: int = Field(443, env="MPESA_PORT")
+    mpesa_context_path: str = Field("/sandbox/ipg/v2/[market]/c2bPayment/singleStage/", env="MPESA_CONTEXT_PATH")
+    mpesa_environment: str = Field("sandbox", env="MPESA_ENVIRONMENT")
+    mpesa_public_key: str = Field(..., env="MPESA_PUBLIC_KEY")
+    mpesa_public_key_context_path: str = Field("/sandbox/ipg/v2/vodafoneGHA/getSession/", env="MPESA_PUBLIC_KEY_CONTEXT_PATH")
+    
+    # M-Pesa (Africa's Talking Integration)
+    mpesa_consumer_key: str = Field("174379", env="MPESA_CONSUMER_KEY")
     mpesa_consumer_secret: Optional[str] = Field(None, env="MPESA_CONSUMER_SECRET")
     mpesa_shortcode: str = Field("174379", env="MPESA_SHORTCODE")
     mpesa_passkey: Optional[str] = Field(None, env="MPESA_PASSKEY")
@@ -196,6 +230,7 @@ class Settings:
         self.ai_provider = AIProviderSettings()
         self.language = LanguageSettings()
         self.memory = MemorySettings()
+        self.africas_talking = AfricasTalkingSettings()
         self.payment = PaymentSettings()
         self.application = ApplicationSettings()
     

@@ -31,6 +31,7 @@ from ..services.queue_processor import queue_processor, AIProcessingRequest
 from ..services.websocket_manager import websocket_manager
 from ..services.context_gathering_service import context_gathering_service
 from .dependencies import get_current_user
+from app.services.payment_request_handler import payment_request_handler
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -139,41 +140,94 @@ class SMSProcessor:
                 # Check user credits
                 user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
                 if not user_credit_ok:
-                    # Calculate next reload time (next day at midnight UTC)
-                    now = datetime.now(timezone.utc)
-                    tomorrow = now + timedelta(days=1)
-                    next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
-                    reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                    # Check if this is a payment confirmation message
+                    if message_content.upper().strip() in ["PAY", "CANCEL"]:
+                        # Handle payment confirmation
+                        payment_result = await payment_request_handler.handle_payment_confirmation(
+                            phone_number, message_content
+                        )
+                        
+                        if payment_result["success"]:
+                            return "Payment confirmation processed"
+                        else:
+                            return "Payment confirmation failed"
                     
-                    credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
-                    if classification_result.detected_language == "sw":
-                        credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                    # Check if there's already a pending payment request
+                    pending_payment = await payment_request_handler.get_pending_payment(phone_number)
+                    if pending_payment:
+                        # User has a pending payment request
+                        payment_msg = "You have a pending payment request. Reply with PAY to confirm or CANCEL to cancel."
+                        if classification_result.detected_language == "sw":
+                            payment_msg = "Una ombi la malipo linalosubiri. Jibu PAY kuthibitisha au CANCEL kughairi."
+                        
+                        await SMSProcessor._send_free_sms(phone_number, payment_msg, provider, is_test_mode)
+                        return "Payment reminder sent"
                     
-                    await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, provider, is_test_mode)
-                    # Optionally broadcast to websocket (live feed)
-                    try:
-                        message_dict = {
+                    # Calculate cost in USD
+                    cost_usd = credit_calc["cost_usd"]
+                    
+                    # Create payment request
+                    payment_request_result = await payment_request_handler.create_payment_request(
+                        phone_number=phone_number,
+                        credits_needed=credits_needed,
+                        cost_usd=cost_usd,
+                        original_message=message_content
+                    )
+                    
+                    if payment_request_result["success"]:
+                        # Send payment request message
+                        payment_msg = f"Reply with PAY to purchase {credits_needed} credits for ${cost_usd:.3f} or CANCEL to cancel."
+                        if classification_result.detected_language == "sw":
+                            payment_msg = f"Jibu PAY kununua mikopo {credits_needed} kwa ${cost_usd:.3f} au CANCEL kughairi."
+                        
+                        await SMSProcessor._send_free_sms(phone_number, payment_msg, provider, is_test_mode)
+                        
+                        # Broadcast to websocket for admin dashboard
+                        try:
+                            message_dict = {
+                                "phone_number": phone_number,
+                                "message": payment_msg,
+                                "provider": "africas_talking",
+                                "is_free": True,
+                                "is_test_mode": is_test_mode,
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "status": "sent",
+                                "message_id": f"payment_request_{datetime.now(timezone.utc).timestamp()}",
+                                "metadata": {
+                                    "live_feed": True, 
+                                    "payment_request": True,
+                                    "credits_needed": credits_needed,
+                                    "cost_usd": cost_usd
+                                }
+                            }
+                            asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                        except Exception as e:
+                            logger.warning(f"[LIVE FEED] Failed to broadcast payment request via WebSocket: {e}")
+                        
+                        return {
+                            "success": True,
                             "phone_number": phone_number,
-                            "message": credit_limit_msg,
-                            "provider": provider,
-                            "is_free": True,
-                            "is_test_mode": is_test_mode,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                            "status": "sent",
-                            "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
-                            "metadata": {"live_feed": True, "credit_limit": True}
+                            "message_type": "payment_request_sent",
+                            "response_sent": payment_msg,
+                            "classification": classification_result.__dict__,
+                            "credits_needed": credits_needed,
+                            "cost_usd": cost_usd
                         }
-                        asyncio.create_task(websocket_manager.notify_new_message(message_dict))
-                    except Exception as e:
-                        logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
-                    return {
-                        "success": False,
-                        "phone_number": phone_number,
-                        "message_type": "credit_limit_reached",
-                        "response_sent": credit_limit_msg,
-                        "classification": classification_result.__dict__,
-                        "credits_needed": credits_needed
-                    }
+                    else:
+                        # Payment request creation failed
+                        error_msg = "Unable to process payment request. Please try again."
+                        if classification_result.detected_language == "sw":
+                            error_msg = "Hawezi kufanya ombi la malipo. Tafadhali jaribu tena."
+                        
+                        await SMSProcessor._send_free_sms(phone_number, error_msg, provider, is_test_mode)
+                        return {
+                            "success": False,
+                            "phone_number": phone_number,
+                            "message_type": "payment_request_failed",
+                            "response_sent": error_msg,
+                            "classification": classification_result.__dict__,
+                            "credits_needed": credits_needed
+                        }
                 
                 # Enqueue AI processing request
                 ai_request = AIProcessingRequest(
@@ -912,41 +966,94 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             # Check user credits
             user_credit_ok = await cost_tracker.can_user_afford_credits(user_id, credits_needed)
             if not user_credit_ok:
-                # Calculate next reload time (next day at midnight UTC)
-                now = datetime.now(timezone.utc)
-                tomorrow = now + timedelta(days=1)
-                next_reload = tomorrow.replace(hour=0, minute=0, second=0, microsecond=0)
-                reload_time_str = next_reload.strftime("%I:%M %p UTC")
+                # Check if this is a payment confirmation message
+                if message_content.upper().strip() in ["PAY", "CANCEL"]:
+                    # Handle payment confirmation
+                    payment_result = await payment_request_handler.handle_payment_confirmation(
+                        phone_number, message_content
+                    )
+                    
+                    if payment_result["success"]:
+                        return "Payment confirmation processed"
+                    else:
+                        return "Payment confirmation failed"
                 
-                credit_limit_msg = f"Daily usage reached. Please try again at {reload_time_str} or purchase more credits."
-                if classification_result.detected_language == "sw":
-                    credit_limit_msg = f"Matumizi ya leo yamefikia kikomo. Jaribu tena saa {reload_time_str} au nunua mikopo zaidi."
+                # Check if there's already a pending payment request
+                pending_payment = await payment_request_handler.get_pending_payment(phone_number)
+                if pending_payment:
+                    # User has a pending payment request
+                    payment_msg = "You have a pending payment request. Reply with PAY to confirm or CANCEL to cancel."
+                    if classification_result.detected_language == "sw":
+                        payment_msg = "Una ombi la malipo linalosubiri. Jibu PAY kuthibitisha au CANCEL kughairi."
+                    
+                    await SMSProcessor._send_free_sms(phone_number, payment_msg, "africas_talking", is_test_mode)
+                    return "Payment reminder sent"
                 
-                await SMSProcessor._send_free_sms(phone_number, credit_limit_msg, "africas_talking", is_test_mode)
-                # Optionally broadcast to websocket (live feed)
-                try:
-                    message_dict = {
+                # Calculate cost in USD
+                cost_usd = credit_calc["cost_usd"]
+                
+                # Create payment request
+                payment_request_result = await payment_request_handler.create_payment_request(
+                    phone_number=phone_number,
+                    credits_needed=credits_needed,
+                    cost_usd=cost_usd,
+                    original_message=message_content
+                )
+                
+                if payment_request_result["success"]:
+                    # Send payment request message
+                    payment_msg = f"Reply with PAY to purchase {credits_needed} credits for ${cost_usd:.3f} or CANCEL to cancel."
+                    if classification_result.detected_language == "sw":
+                        payment_msg = f"Jibu PAY kununua mikopo {credits_needed} kwa ${cost_usd:.3f} au CANCEL kughairi."
+                    
+                    await SMSProcessor._send_free_sms(phone_number, payment_msg, "africas_talking", is_test_mode)
+                    
+                    # Broadcast to websocket for admin dashboard
+                    try:
+                        message_dict = {
+                            "phone_number": phone_number,
+                            "message": payment_msg,
+                            "provider": "africas_talking",
+                            "is_free": True,
+                            "is_test_mode": is_test_mode,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "status": "sent",
+                            "message_id": f"payment_request_{datetime.now(timezone.utc).timestamp()}",
+                            "metadata": {
+                                "live_feed": True, 
+                                "payment_request": True,
+                                "credits_needed": credits_needed,
+                                "cost_usd": cost_usd
+                            }
+                        }
+                        asyncio.create_task(websocket_manager.notify_new_message(message_dict))
+                    except Exception as e:
+                        logger.warning(f"[LIVE FEED] Failed to broadcast payment request via WebSocket: {e}")
+                    
+                    return {
+                        "success": True,
                         "phone_number": phone_number,
-                        "message": credit_limit_msg,
-                        "provider": "africas_talking",
-                        "is_free": True,
-                        "is_test_mode": is_test_mode,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "status": "sent",
-                        "message_id": f"credit_limit_{datetime.now(timezone.utc).timestamp()}",
-                        "metadata": {"live_feed": True, "credit_limit": True}
+                        "message_type": "payment_request_sent",
+                        "response_sent": payment_msg,
+                        "classification": classification_result.__dict__,
+                        "credits_needed": credits_needed,
+                        "cost_usd": cost_usd
                     }
-                    asyncio.create_task(websocket_manager.notify_new_message(message_dict))
-                except Exception as e:
-                    logger.warning(f"[LIVE FEED] Failed to broadcast credit limit SMS via WebSocket: {e}")
-                return {
-                    "success": False,
-                    "phone_number": phone_number,
-                    "message_type": "credit_limit_reached",
-                    "response_sent": credit_limit_msg,
-                    "classification": classification_result.__dict__,
-                    "credits_needed": credits_needed
-                }
+                else:
+                    # Payment request creation failed
+                    error_msg = "Unable to process payment request. Please try again."
+                    if classification_result.detected_language == "sw":
+                        error_msg = "Hawezi kufanya ombi la malipo. Tafadhali jaribu tena."
+                    
+                    await SMSProcessor._send_free_sms(phone_number, error_msg, "africas_talking", is_test_mode)
+                    return {
+                        "success": False,
+                        "phone_number": phone_number,
+                        "message_type": "payment_request_failed",
+                        "response_sent": error_msg,
+                        "classification": classification_result.__dict__,
+                        "credits_needed": credits_needed
+                    }
             
             # Enqueue AI processing request
             ai_request = AIProcessingRequest(
@@ -1602,4 +1709,89 @@ async def twilio_delivery_report(request: Request):
         return {"success": True, "message": "Delivery report processed"}
     except Exception as e:
         log_error(e, {"operation": "twilio_delivery_report"})
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.post("/payment/africastalking")
+async def africas_talking_payment_webhook(request: Request):
+    """Handle payment confirmation webhook from Africa's Talking."""
+    try:
+        # Get request body and headers
+        body = await request.body()
+        signature = request.headers.get("X-Africas-Talking-Signature", "")
+        
+        # Check for test mode
+        is_test_mode = (
+            settings.application.debug or 
+            request.headers.get("X-Admin-Test") == "true"
+        )
+        
+        # Verify signature (skip in test mode or debug mode)
+        if not is_test_mode:
+            if not verify_africas_talking_signature(body, signature):
+                raise HTTPException(status_code=401, detail="Invalid signature")
+        
+        # Parse form data
+        form_data = await request.form()
+        
+        # Extract payment information
+        checkout_request_id = form_data.get("CheckoutRequestID", "")
+        result_code = form_data.get("ResultCode", "")
+        result_desc = form_data.get("ResultDesc", "")
+        amount = form_data.get("Amount", "")
+        mpesa_receipt_number = form_data.get("MpesaReceiptNumber", "")
+        transaction_date = form_data.get("TransactionDate", "")
+        phone_number = form_data.get("PhoneNumber", "")
+        metadata = form_data.get("Metadata", "")
+        
+        logger.info(f"💰 [PAYMENT] Webhook received: {checkout_request_id}, Result: {result_code}")
+        
+        if result_code == "0":  # Success
+            # Process successful payment
+            payment_result = await payment_request_handler.process_payment_success(
+                phone_number=phone_number,
+                transaction_id=checkout_request_id,
+                mpesa_receipt=mpesa_receipt_number
+            )
+            
+            if payment_result["success"]:
+                # Send success message to user
+                success_msg = f"Payment successful! {payment_result['credits_added']} credits added to your account."
+                if metadata and "sw" in metadata.lower():
+                    success_msg = f"Malipo yafanikiwa! Mikopo {payment_result['credits_added']} imeongezwa kwenye akaunti yako."
+                
+                await SMSProcessor._send_free_sms(phone_number, success_msg, "africas_talking", is_test_mode)
+                
+                # Process the original message that triggered the payment
+                if payment_result.get("original_message"):
+                    # Re-process the original message now that user has credits
+                    await SMSProcessor.process_sms_message(
+                        phone_number=phone_number,
+                        message_content=payment_result["original_message"],
+                        provider="africas_talking",
+                        provider_data={"is_payment_followup": True}
+                    )
+                
+                logger.info(f"✅ [PAYMENT] Payment processed successfully: {checkout_request_id}")
+                return {"success": True, "message": "Payment processed successfully"}
+            else:
+                logger.error(f"❌ [PAYMENT] Failed to process payment: {payment_result['error']}")
+                return {"success": False, "error": payment_result["error"]}
+        else:
+            # Payment failed
+            logger.warning(f"❌ [PAYMENT] Payment failed: {result_desc}")
+            
+            # Send failure message to user
+            failure_msg = f"Payment failed: {result_desc}. Please try again."
+            if metadata and "sw" in metadata.lower():
+                failure_msg = f"Malipo yashindwa: {result_desc}. Tafadhali jaribu tena."
+            
+            await SMSProcessor._send_free_sms(phone_number, failure_msg, "africas_talking", is_test_mode)
+            
+            return {"success": False, "error": result_desc}
+            
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_error(e, {"operation": "africas_talking_payment_webhook"})
         raise HTTPException(status_code=500, detail="Internal server error")

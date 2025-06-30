@@ -1,3 +1,4 @@
+# MOVED: This file is now located at app/services/payments/cost_tracker.py
 """
 Cost and usage tracking service for AI, memory, and SMS operations.
 Provides real-time cost estimation and tracking for compliance and billing.
@@ -945,6 +946,55 @@ class CostTracker:
             logger.error(f"Failed to log credit event to MongoDB: {e}")
         
         return cost_entry
+
+    async def add_credits_to_user(self, user_id: str, credits_to_add: int) -> Dict[str, Any]:
+        """
+        Add credits to a user's account.
+        
+        Args:
+            user_id: User ID
+            credits_to_add: Number of credits to add
+            
+        Returns:
+            Dict with result information
+        """
+        try:
+            # Get current user limits
+            current_limit = await self.get_user_limit(user_id)
+            
+            # Add credits to both daily and monthly limits
+            new_daily_credits = current_limit.daily_credits + credits_to_add
+            new_monthly_credits = current_limit.monthly_credits + credits_to_add
+            
+            # Update user limits with new credits
+            await self.set_user_limit(
+                user_id, 
+                daily_credits=new_daily_credits, 
+                monthly_credits=new_monthly_credits, 
+                is_active=True
+            )
+            
+            logger.info(f"Added {credits_to_add} credits to user {user_id}. "
+                       f"Daily: {current_limit.daily_credits} -> {new_daily_credits}, "
+                       f"Monthly: {current_limit.monthly_credits} -> {new_monthly_credits}")
+            
+            return {
+                "success": True,
+                "user_id": user_id,
+                "credits_added": credits_to_add,
+                "previous_daily_credits": current_limit.daily_credits,
+                "previous_monthly_credits": current_limit.monthly_credits,
+                "new_daily_credits": new_daily_credits,
+                "new_monthly_credits": new_monthly_credits
+            }
+            
+        except Exception as e:
+            logger.error(f"Error adding credits to user {user_id}: {e}")
+            return {
+                "success": False,
+                "error": str(e),
+                "user_id": user_id
+            }
 
 
 # Global cost tracker instance

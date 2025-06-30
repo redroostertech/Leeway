@@ -23,6 +23,7 @@ from .services.auth_service import auth_service
 from .services.queue_processor import queue_processor
 from .services.admin_service import test_task_service
 from .services.daily_reset_service import daily_reset_service
+from .services.payment_request_handler import payment_request_handler
 from .tools.weather_service import weather_service
 
 
@@ -75,6 +76,14 @@ async def lifespan(app: FastAPI):
             logger.info("Test task service initialized")
         except Exception as e:
             logger.warning(f"Test task service initialization failed: {e}")
+        
+        # Initialize payment request handler
+        try:
+            await payment_request_handler.initialize()
+            logger.info("Payment request handler initialized")
+        except Exception as e:
+            logger.warning(f"Payment request handler initialization failed: {e}")
+            logger.warning("Payment functionality will be disabled")
         
         # Start daily reset service
         try:
