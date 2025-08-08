@@ -21,6 +21,10 @@ The SMS-Based AI Chat Service bridges Africa's digital divide by delivering AI-p
 - 🌾 **African Knowledge Base** - Agriculture, health, education content
 - 💳 **M-Pesa Integration** - Seamless mobile money payments
 
+## 🚀 One-Click Deploy to AWS
+
+[![Deploy to AWS](https://s3.amazonaws.com/cloudformation-examples/cloudformation-launch-stack.png)](https://console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/new?stackName=sms-ai-chat-service&templateURL=https://raw.githubusercontent.com/YOUR_USERNAME/sms-ai-chat-service/main/deploy/cloudformation-template.yaml)
+
 ## 🎯 Problem Statement
 
 - **650M mobile users** in Africa lack reliable internet access

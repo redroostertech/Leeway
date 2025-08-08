@@ -259,12 +259,15 @@ class SMSProcessor:
                 # Handle memory queries - retrieve previous conversation history
                 logger.info(f"🔍 [MEMORY] Processing memory query for {phone_number}: {message_content}")
                 
+                # Create user ID for memory lookup
+                user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+                
                 # Send immediate "Searching..." response (FREE - system feedback)
                 searching_msg = "Searching your conversation history..."
                 if classification_result.detected_language == "sw":
                     searching_msg = "Ninafanya tafiti katika historia ya mazungumzo yako..."
                 
-                await SMSProcessor._send_free_sms(phone_number, searching_msg, provider, is_test_mode)
+                await SMSProcessor._send_free_sms(phone_number, searching_msg, "twilio", is_test_mode)
                 
                 # Retrieve conversation history from memory
                 try:
@@ -279,38 +282,19 @@ class SMSProcessor:
                         # Format the history for the user
                         memory_response = await SMSProcessor._synthesize_memory_response(message_content, history, classification_result.detected_language)
                         
-                        await SMSProcessor._send_free_sms(phone_number, memory_response, provider, is_test_mode)
+                        await SMSProcessor._send_free_sms(phone_number, memory_response, "twilio", is_test_mode)
                         
                         logger.info(f"✅ [MEMORY] Memory query processed for {phone_number}: {len(history)} items found")
-                        
-                        return {
-                            "success": True,
-                            "phone_number": phone_number,
-                            "message_type": "memory_query_processed",
-                            "classification": classification_result.__dict__,
-                            "searching_sent": searching_msg,
-                            "memory_response_sent": memory_response,
-                            "history_items_found": len(history)
-                        }
                     else:
                         # No history found
-                        no_history_msg = "I don't have any previous conversation history for you yet."
+                        no_history_msg = "I don't have any previous conversation history to share with you yet."
                         if classification_result.detected_language == "sw":
-                            no_history_msg = "Sina historia ya mazungumzo yako ya awali bado."
+                            no_history_msg = "Sina historia ya mazungumzo ya awali ya kushiriki na wewe bado."
                         
-                        await SMSProcessor._send_free_sms(phone_number, no_history_msg, provider, is_test_mode)
+                        await SMSProcessor._send_free_sms(phone_number, no_history_msg, "twilio", is_test_mode)
                         
-                        logger.info(f"ℹ️ [MEMORY] No conversation history found for {phone_number}")
-                        
-                        return {
-                            "success": True,
-                            "phone_number": phone_number,
-                            "message_type": "memory_query_no_history",
-                            "classification": classification_result.__dict__,
-                            "searching_sent": searching_msg,
-                            "no_history_response_sent": no_history_msg
-                        }
-                        
+                        logger.info(f"ℹ️ [MEMORY] No history found for {phone_number}")
+                    
                 except Exception as memory_error:
                     logger.error(f"❌ [MEMORY] Error processing memory query for {phone_number}: {memory_error}")
                     
@@ -319,17 +303,9 @@ class SMSProcessor:
                     if classification_result.detected_language == "sw":
                         memory_error_msg = "Samahani, sikuweza kupata historia ya mazungumzo yako. Tafadhali jaribu tena."
                     
-                    await SMSProcessor._send_free_sms(phone_number, memory_error_msg, provider, is_test_mode)
-                    
-                    return {
-                        "success": False,
-                        "phone_number": phone_number,
-                        "message_type": "memory_query_error",
-                        "classification": classification_result.__dict__,
-                        "searching_sent": searching_msg,
-                        "error_response_sent": memory_error_msg,
-                        "error": str(memory_error)
-                    }
+                    await SMSProcessor._send_free_sms(phone_number, memory_error_msg, "twilio", is_test_mode)
+                
+                return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
             
             elif classification_result.next_action in [NextAction.PRIVACY_COMMAND, NextAction.CONSENT_COMMAND]:
                 # Handle privacy/consent commands immediately (FREE - system feedback)
@@ -1167,12 +1143,15 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
             # Handle memory queries - retrieve previous conversation history
             logger.info(f"🔍 [MEMORY] Processing memory query for {phone_number}: {message_content}")
             
+            # Create user ID for memory lookup
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
+            
             # Send immediate "Searching..." response (FREE - system feedback)
             searching_msg = "Searching your conversation history..."
             if classification_result.detected_language == "sw":
                 searching_msg = "Ninafanya tafiti katika historia ya mazungumzo yako..."
             
-            await SMSProcessor._send_free_sms(phone_number, searching_msg, "africas_talking", is_test_mode)
+            await SMSProcessor._send_free_sms(phone_number, searching_msg, "twilio", is_test_mode)
             
             # Retrieve conversation history from memory
             try:
@@ -1187,7 +1166,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     # Format the history for the user
                     memory_response = await SMSProcessor._synthesize_memory_response(message_content, history, classification_result.detected_language)
                     
-                    await SMSProcessor._send_free_sms(phone_number, memory_response, "africas_talking", is_test_mode)
+                    await SMSProcessor._send_free_sms(phone_number, memory_response, "twilio", is_test_mode)
                     
                     logger.info(f"✅ [MEMORY] Memory query processed for {phone_number}: {len(history)} items found")
                 else:
@@ -1196,7 +1175,7 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                     if classification_result.detected_language == "sw":
                         no_history_msg = "Sina historia ya mazungumzo ya awali ya kushiriki na wewe bado."
                     
-                    await SMSProcessor._send_free_sms(phone_number, no_history_msg, "africas_talking", is_test_mode)
+                    await SMSProcessor._send_free_sms(phone_number, no_history_msg, "twilio", is_test_mode)
                     
                     logger.info(f"ℹ️ [MEMORY] No history found for {phone_number}")
                 
@@ -1208,9 +1187,9 @@ async def africas_talking_webhook(request: Request, background_tasks: Background
                 if classification_result.detected_language == "sw":
                     memory_error_msg = "Samahani, sikuweza kupata historia ya mazungumzo yako. Tafadhali jaribu tena."
                 
-                await SMSProcessor._send_free_sms(phone_number, memory_error_msg, "africas_talking", is_test_mode)
+                await SMSProcessor._send_free_sms(phone_number, memory_error_msg, "twilio", is_test_mode)
             
-            return "SMS received successfully"
+            return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
             
         elif classification_result.next_action in [NextAction.PRIVACY_COMMAND, NextAction.CONSENT_COMMAND]:
             # Handle privacy/consent commands immediately (FREE - system feedback)
@@ -1496,6 +1475,9 @@ async def twilio_webhook(request: Request, background_tasks: BackgroundTasks):
         elif classification_result.next_action == NextAction.MEMORY_QUERY:
             # Handle memory queries - retrieve previous conversation history
             logger.info(f"🔍 [MEMORY] Processing memory query for {phone_number}: {message_content}")
+            
+            # Create user ID for memory lookup
+            user_id = f"sms_user_{phone_number.replace('+', '').replace(' ', '')}"
             
             # Send immediate "Searching..." response (FREE - system feedback)
             searching_msg = "Searching your conversation history..."

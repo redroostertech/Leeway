@@ -258,6 +258,8 @@ class ClaudeSonnetProvider(BaseAIProvider):
             # Format result for Claude
             if tool_name == "get_weather":
                 return self._format_weather_result(result, context)
+            elif tool_name == "get_time":
+                return self._format_time_result(result, context)
             else:
                 # Generic formatting for other tools
                 return str(result)
@@ -297,4 +299,44 @@ class ClaudeSonnetProvider(BaseAIProvider):
             
         except Exception as e:
             logger.error(f"Error formatting weather result: {e}")
-            return "Sorry, I couldn't format the weather data properly." 
+            return "Sorry, I couldn't format the weather data properly."
+    
+    def _format_time_result(self, time_data: Dict[str, Any], context: Dict[str, Any]) -> str:
+        """Format time data for Claude response."""
+        try:
+            detected_language = context.get("detected_language", "en") if context else "en"
+            
+            if not time_data.get("success", False):
+                error_msg = time_data.get("error", "Unknown error")
+                if detected_language == "sw":
+                    return f"Samahani, sikuweza kupata muda: {error_msg}"
+                else:
+                    return f"Sorry, I couldn't get the time: {error_msg}"
+            
+            location = time_data.get("location", "Unknown")
+            current_time = time_data.get("current_time", "N/A")
+            current_date = time_data.get("current_date", "N/A")
+            day_of_week = time_data.get("day_of_week", "N/A")
+            
+            if detected_language == "sw":
+                # Swahili format
+                response = f"Muda {location}:\n"
+                response += f"Saa: {current_time}\n"
+                response += f"Tarehe: {current_date}\n"
+                response += f"Siku: {day_of_week}"
+            else:
+                # English format
+                response = f"Time in {location}:\n"
+                response += f"Time: {current_time}\n"
+                response += f"Date: {current_date}\n"
+                response += f"Day: {day_of_week}"
+            
+            # Truncate if too long for SMS
+            if len(response) > 160:
+                response = response[:157] + "..."
+            
+            return response
+            
+        except Exception as e:
+            logger.error(f"Error formatting time result: {e}")
+            return "Sorry, I couldn't format the time data properly." 
